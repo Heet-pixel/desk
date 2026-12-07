@@ -659,6 +659,7 @@
       const W = "#4ff",
         K = "#000";
       const persist = () => {
+        if (window.queueSave) queueSave();
         try {
           localStorage.setItem("eyebuddy", JSON.stringify(S));
         } catch (e) {}
@@ -838,16 +839,18 @@
           const n = (S.name || "Friend").slice(0, 12);
           txt(c, "Hello,", 64, 8, 13);
           txt(c, n, 64, 26, n.length > 8 ? 17 : 24);
+        } else if (mode === "cd") {
+          cdScene(c);
         } else if (mode === "time") {
           txt(
             c,
-            (S.h24 ? "22" : "10") + (Math.floor(T) % 2 ? " " : ":") + "45",
+            clk(),
             64,
             5,
             28,
           );
-          if (S.date) txt(c, "Sun, 06 Dec 2026", 64, 40, 9);
-          txt(c, S.h24 ? "" : "PM", 64, 52, 9);
+          if (S.date) txt(c, dstr(), 64, 40, 9);
+          txt(c, S.h24 ? "" : ap(), 64, 52, 9);
         } else {
           c.beginPath();
           c.arc(24, 24, 7, 0, 7);
@@ -861,11 +864,11 @@
             c.lineWidth = 2;
             c.stroke();
           }
-          txt(c, (S.unit === "C" ? 32 : 90) + "\u00b0" + S.unit, 88, 8, 24);
-          txt(c, "Clear sky", 64, 38, 10);
+          txt(c, (WX ? WX.t : S.unit === "C" ? 32 : 90) + "\u00b0" + S.unit, 88, 8, 24);
+          txt(c, WX ? WX.d : "Clear sky", 64, 38, 10);
           txt(
             c,
-            [S.humidity ? "Hum 45%" : "", S.wind ? "Wind 9km/h" : ""]
+            [S.humidity ? "Hum " + (WX ? WX.h : 45) + "%" : "", S.wind ? "Wind " + (WX ? WX.w : 9) + "km/h" : ""]
               .filter(Boolean)
               .join("  "),
             64,
@@ -1044,6 +1047,7 @@
         pic: ["Show my picture", { img: 1 }],
         time: ["Show the time", { mode: "time" }],
         wx: ["Show the weather", { mode: "weather" }],
+        cd: ["Show the countdown", { mode: "cd" }],
       };
       imgData = document.createElement("canvas");
       imgData.width = 128;
@@ -1337,6 +1341,121 @@
         extra();
       };
       sync();
+
+      /* ================= backend sync ================= */
+      var API = (new URLSearchParams(location.search).get("api") || "").replace(/\/$/, "");
+      var WX = null, wxKey = "", wxTimer = null, online = null, saveT = null;
+      const pad2 = (n) => String(n).padStart(2, "0");
+      function clk() {
+        const d = new Date();
+        let h = d.getHours();
+        if (!S.h24) h = h % 12 || 12;
+        return (S.h24 ? pad2(h) : String(h)) + (Math.floor(T) % 2 ? " " : ":") + pad2(d.getMinutes());
+      }
+      function ap() { return new Date().getHours() >= 12 ? "PM" : "AM"; }
+      function dstr() {
+        const d = new Date();
+        return ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()] + ", " + pad2(d.getDate()) + " " +
+          ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getMonth()] + " " + d.getFullYear();
+      }
+      function cdDaysLeft() {
+        if (!S.cdDate) return null;
+        const p = S.cdDate.split("-").map(Number), n = new Date();
+        return Math.round((new Date(p[0], p[1] - 1, p[2]) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5);
+      }
+      function cdScene(c) {
+        const n = cdDaysLeft();
+        txt(c, (S.cdLabel || "Countdown").slice(0, 14), 64, 5, 12);
+        if (n === null) { txt(c, "Pick a date", 64, 30, 12); return; }
+        txt(c, n === 0 ? "Today!" : String(Math.abs(n)), 64, 22, 26);
+        if (n !== 0) txt(c, n > 0 ? "days to go" : "days ago", 64, 53, 9);
+      }
+
+      function queueSave() {
+        if (!S.dev) return;
+        clearTimeout(saveT);
+        saveT = setTimeout(() => pushNow(false), 1200);
+      }
+      async function pushNow(loud) {
+        clearTimeout(saveT);
+        if (!S.dev) {
+          if (loud) toast("Pair your EyeBuddy first. Saved on this phone only.");
+          return;
+        }
+        try {
+          const body = { ...S };
+          delete body.dev;
+          const r = await fetch(API + "/api/settings/" + S.dev, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) || {}).error || r.status);
+          if (loud) toast(online ? "Saved. Your EyeBuddy updates in a few seconds." : "Saved. Your EyeBuddy updates when it comes online.");
+        } catch (e) {
+          if (loud) toast("Couldn't reach the server: " + e.message);
+        }
+      }
+      async function pull() {
+        if (!S.dev) return;
+        try {
+          const r = await fetch(API + "/api/settings/" + S.dev, { cache: "no-store" });
+          const d = await r.json();
+          online = !!d.online;
+          if (d.exists) {
+            const dev = S.dev;
+            Object.assign(S, d.settings);
+            S.dev = dev;
+            try { localStorage.setItem("eyebuddy", JSON.stringify(S)); } catch (e) {}
+            if (S.img) { try { paintBits(Uint8Array.from(atob(S.img), (c) => c.charCodeAt(0))); } catch (e) {} }
+          } else queueSave();
+        } catch (e) {}
+        sync();
+      }
+      function badge() {
+        if (!S.dev) return;
+        $("#pairBtn").textContent = "Paired " + S.dev + (online == null ? "" : online ? " · online" : " · offline");
+        const d = $("#ds");
+        if (d) d.textContent = "Code " + S.dev + (online == null ? "" : online ? ": your EyeBuddy is online." : ": your EyeBuddy is offline right now.");
+      }
+      function loadWx() {
+        if (!S.weather || !String(S.city).trim()) return;
+        const k = S.city + "|" + S.unit;
+        if (k === wxKey) return;
+        wxKey = k; WX = null;
+        clearTimeout(wxTimer);
+        wxTimer = setTimeout(() => {
+          fetch(API + "/api/weather?city=" + encodeURIComponent(S.city) + "&unit=" + S.unit)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((w) => { if (wxKey === k) WX = w; })
+            .catch(() => {});
+        }, 600);
+      }
+
+      const _pairWith = pairWith;
+      pairWith = function (c) { _pairWith(c); pull(); };
+      const _s3 = sync;
+      sync = () => { _s3(); badge(); loadWx(); };
+
+      $("#s2").innerHTML =
+        '<h2>Your EyeBuddy</h2><p class="fine" id="ds" style="text-align:left;margin:0"></p>' +
+        '<p class="fine" style="text-align:left;margin:0">To change its WiFi, touch and hold the sensor while plugging it in. ' +
+        'It opens a WiFi called EyeBuddy-' + "CODE" + ' (join it, then open 192.168.4.1).</p>' +
+        '<button class="gh2" id="unp">Unpair this device</button>';
+      $("#s2").querySelector(".fine:nth-of-type(2)").textContent =
+        "To change its WiFi, touch and hold the sensor while plugging it in. It opens a WiFi called EyeBuddy-(your code). Join it, then open 192.168.4.1.";
+      $("#unp").onclick = () => { S.dev = ""; online = null; persist(); sync(); };
+
+      $("#save").onclick = () => { persist(); pushNow(true); };
+      setInterval(() => {
+        if (!S.dev || document.hidden) return;
+        fetch(API + "/api/settings/" + S.dev, { cache: "no-store" })
+          .then((r) => r.json())
+          .then((d) => { online = !!d.online; badge(); })
+          .catch(() => {});
+      }, 10000);
+      sync();
+      pull();
     </script>
   </body>
 </html>
