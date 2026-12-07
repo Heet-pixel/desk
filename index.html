@@ -1,0 +1,1342 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>EyeBuddy Studio</title>
+    <style>
+      :root {
+        --bg: #fbf3d2;
+        --card: #fffdf4;
+        --tx: #1b2a30;
+        --mu: #66727a;
+        --ac: #0b7d88;
+        --bt: #fff;
+        --ln: #e6dcb4;
+        --ok: #1b7f3b;
+        --wa: #a35f00;
+        box-sizing: border-box;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #10222a;
+          --card: #17303a;
+          --tx: #eaf5f7;
+          --mu: #98b0b8;
+          --ac: #45d6e2;
+          --bt: #06232a;
+          --ln: #2a4a55;
+          --ok: #62d98c;
+          --wa: #f2b44f;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #10222a;
+        --card: #17303a;
+        --tx: #eaf5f7;
+        --mu: #98b0b8;
+        --ac: #45d6e2;
+        --bt: #06232a;
+        --ln: #2a4a55;
+        --ok: #62d98c;
+        --wa: #f2b44f;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      html {
+        scroll-padding-top: env(safe-area-inset-top, 0px);
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--tx);
+        font:
+          16px/1.45 ui-rounded,
+          "Nunito",
+          "Segoe UI",
+          system-ui,
+          sans-serif;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .pv {
+        position: sticky;
+        top: env(safe-area-inset-top, 0px);
+        z-index: 5;
+        background: var(--bg);
+        padding: 10px 14px 8px;
+        border-bottom: 1px solid var(--ln);
+      }
+      .hd {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        max-width: 440px;
+        margin: 0 auto 8px;
+      }
+      .hd b {
+        font-size: 19px;
+      }
+      .case {
+        background: #f7d21a;
+        border-radius: 22px;
+        padding: 14px;
+        max-width: 440px;
+        margin: 0 auto;
+        box-shadow: 0 6px 0 #d4b000;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        background: #000;
+        border-radius: 8px;
+        image-rendering: pixelated;
+      }
+      .tabs {
+        display: flex;
+        gap: 6px;
+        justify-content: center;
+        margin-top: 10px;
+      }
+      .tabs button {
+        flex: 1;
+        max-width: 100px;
+        padding: 8px 0;
+        border-radius: 999px;
+        border: 1.5px solid var(--ln);
+        background: var(--card);
+        color: var(--tx);
+        font: inherit;
+        font-size: 14px;
+      }
+      .tabs button.on {
+        background: var(--ac);
+        color: var(--bt);
+        border-color: var(--ac);
+      }
+      main {
+        max-width: 560px;
+        margin: 0 auto;
+        padding: 0 14px 110px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--ln);
+        border-radius: 18px;
+        padding: 14px;
+        margin-top: 14px;
+      }
+      h2 {
+        font-size: 17px;
+        margin: 0 0 10px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 8px;
+      }
+      .g3 {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .opt {
+        border: 2px solid var(--ln);
+        border-radius: 12px;
+        background: var(--card);
+        color: var(--tx);
+        padding: 6px;
+        font: inherit;
+        font-size: 13px;
+        text-align: center;
+      }
+      .opt canvas {
+        margin-bottom: 4px;
+        border-radius: 6px;
+      }
+      .opt.on {
+        border-color: var(--ac);
+        background: var(--bg);
+        font-weight: 700;
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 0;
+        border-top: 1px solid var(--ln);
+      }
+      .row span {
+        flex: 1;
+      }
+      .sub {
+        padding: 4px 0 10px;
+        display: grid;
+        gap: 8px;
+      }
+      .sw {
+        appearance: none;
+        -webkit-appearance: none;
+        width: 48px;
+        height: 28px;
+        border-radius: 14px;
+        background: var(--ln);
+        position: relative;
+        flex: none;
+        margin: 0;
+      }
+      .sw:checked {
+        background: var(--ac);
+      }
+      .sw::after {
+        content: "";
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        background: #fff;
+        transition: left 0.15s;
+      }
+      .sw:checked::after {
+        left: 23px;
+      }
+      .b {
+        font-style: normal;
+        font-size: 11px;
+        border-radius: 8px;
+        padding: 1px 7px;
+        margin-left: 6px;
+        white-space: nowrap;
+      }
+      .b.w {
+        background: rgba(163, 95, 0, 0.16);
+        color: var(--wa);
+      }
+      .b.o {
+        background: rgba(27, 127, 59, 0.16);
+        color: var(--ok);
+      }
+      input[type="text"],
+      input[type="date"],
+      select {
+        width: 100%;
+        padding: 12px;
+        border: 1.5px solid var(--ln);
+        border-radius: 12px;
+        background: var(--bg);
+        color: var(--tx);
+        font: inherit;
+      }
+      input[type="range"] {
+        width: 100%;
+        accent-color: var(--ac);
+      }
+      label.l {
+        font-size: 14px;
+        color: var(--mu);
+      }
+      .note {
+        background: rgba(163, 95, 0, 0.13);
+        border: 1px solid var(--wa);
+        color: var(--tx);
+        border-radius: 14px;
+        padding: 12px;
+        margin-top: 14px;
+        font-size: 14px;
+      }
+      .fine {
+        font-size: 12px;
+        color: var(--mu);
+        text-align: center;
+        margin: 6px 0 0;
+      }
+      pre {
+        overflow-x: auto;
+        font-size: 12px;
+        background: var(--bg);
+        padding: 10px;
+        border-radius: 10px;
+      }
+      .bar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+        background: var(--card);
+        border-top: 1px solid var(--ln);
+        display: flex;
+        gap: 8px;
+        z-index: 9;
+      }
+      .bar button {
+        flex: 1;
+        padding: 14px;
+        border-radius: 14px;
+        border: 1.5px solid var(--ac);
+        background: var(--ac);
+        color: var(--bt);
+        font: inherit;
+        font-weight: 700;
+      }
+      .bar .gh {
+        background: transparent;
+        color: var(--ac);
+      }
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: 90px;
+        transform: translateX(-50%);
+        background: var(--tx);
+        color: var(--bg);
+        padding: 10px 16px;
+        border-radius: 12px;
+        font-size: 14px;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.2s;
+        z-index: 10;
+        max-width: 90%;
+        text-align: center;
+      }
+      #toast.on {
+        opacity: 1;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+      .pair {
+        padding: 7px 12px;
+        border-radius: 999px;
+        border: 1.5px solid var(--ac);
+        background: transparent;
+        color: var(--ac);
+        font: inherit;
+        font-size: 14px;
+        font-weight: 700;
+      }
+      #sheet {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.5);
+        z-index: 20;
+        display: flex;
+        align-items: flex-end;
+      }
+      .pane {
+        background: var(--card);
+        width: 100%;
+        max-width: 560px;
+        margin: 0 auto;
+        border-radius: 22px 22px 0 0;
+        padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+        display: grid;
+        gap: 10px;
+        position: relative;
+        max-height: 90vh;
+        overflow: auto;
+      }
+      .item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 0;
+        border-top: 1px solid var(--ln);
+      }
+      .item span,
+      .item select {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .item button {
+        border: 0;
+        background: var(--bg);
+        color: var(--tx);
+        border-radius: 10px;
+        width: 36px;
+        height: 36px;
+        font-size: 16px;
+        flex: none;
+      }
+      .big {
+        padding: 14px;
+        border-radius: 14px;
+        border: 0;
+        background: var(--ac);
+        color: var(--bt);
+        font: inherit;
+        font-weight: 700;
+      }
+      .gh2 {
+        background: none;
+        border: 0;
+        color: var(--mu);
+        font: inherit;
+        text-decoration: underline;
+      }
+      .t2 {
+        display: flex;
+        gap: 6px;
+      }
+      .t2 button {
+        flex: 1;
+        padding: 10px;
+        border-radius: 12px;
+        border: 1.5px solid var(--ln);
+        background: var(--card);
+        color: var(--tx);
+        font: inherit;
+      }
+      .t2 .on {
+        border-color: var(--ac);
+        font-weight: 700;
+      }
+      #vid {
+        width: 100%;
+        border-radius: 12px;
+        background: #000;
+      }
+      .add {
+        display: flex;
+        gap: 8px;
+      }
+      .add button {
+        padding: 0 16px;
+        border-radius: 12px;
+        border: 0;
+        background: var(--ac);
+        color: var(--bt);
+        font: inherit;
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="pv">
+      <div class="hd">
+        <b>EyeBuddy Studio</b
+        ><button id="pairBtn" class="pair">Pair device</button>
+      </div>
+      <div class="case"><canvas id="cv" width="128" height="64"></canvas></div>
+      <div class="tabs" id="tabs"></div>
+      <p class="fine">Tap the screen to try your touches</p>
+    </header>
+    <main>
+      <section class="card">
+        <h2>Pick your eyes</h2>
+        <div class="grid" id="eyes"></div>
+      </section>
+      <section class="card">
+        <h2>Your name</h2>
+        <label class="row" style="border: 0; padding-top: 0"
+          ><span>Show my name</span
+          ><input class="sw" type="checkbox" data-k="showName" data-m="name"
+        /></label>
+        <div class="sub" id="nameBox">
+          <input
+            type="text"
+            data-k="name"
+            data-m="name"
+            maxlength="12"
+            placeholder="Type your name"
+            autocomplete="off"
+          />
+          <label class="l">When to show it</label>
+          <select data-k="nameMode" data-m="name">
+            <option value="startup">When it wakes up</option>
+            <option value="often">Every few minutes</option>
+            <option value="always">Always, under the eyes</option>
+          </select>
+        </div>
+      </section>
+      <section class="card">
+        <h2>Animation</h2>
+        <div class="grid g3" id="anims"></div>
+        <div class="sub" style="margin-top: 12px">
+          <label class="l">Speed</label
+          ><input type="range" min="1" max="10" data-k="speed" data-m="eyes" />
+        </div>
+        <div id="rx"></div>
+      </section>
+      <section class="card">
+        <h2>Messages</h2>
+        <div class="add">
+          <input
+            type="text"
+            id="mnew"
+            maxlength="60"
+            placeholder="e.g. Hello, how are you?"
+            autocomplete="off"
+          /><button id="madd">Add</button>
+        </div>
+        <div id="msgs"></div>
+        <div class="sub" style="margin-top: 10px">
+          <label class="l">Show one every</label
+          ><select data-k="every">
+            <option value="30">30 seconds</option>
+            <option value="60">1 minute</option>
+            <option value="300">5 minutes</option>
+          </select>
+        </div>
+      </section>
+      <section class="card">
+        <h2>When I touch it</h2>
+        <p class="fine" style="text-align: left; margin: 0 0 6px">
+          Each touch shows the next one. After the last, it starts again.
+        </p>
+        <div id="taps"></div>
+        <button class="big" id="tadd" style="margin-top: 10px; width: 100%">
+          Add a touch
+        </button>
+      </section>
+      <section class="card">
+        <h2>Your picture</h2>
+        <input id="file" type="file" accept="image/*" hidden /><button
+          class="big"
+          id="up"
+          style="width: 100%"
+        >
+          Upload a picture</button
+        ><canvas
+          id="imgp"
+          width="128"
+          height="64"
+          style="margin-top: 10px"
+          hidden
+        ></canvas>
+        <div id="imgo"></div>
+        <p class="fine">
+          We shrink it to 128 × 64 black and white, the size of the screen.
+        </p>
+      </section>
+      <section class="card">
+        <h2>Screens</h2>
+        <div id="scr"></div>
+      </section>
+      <p class="note" id="wn" hidden>
+        Time, weather and messages need WiFi (2.4 GHz only). You add your WiFi
+        name and password on the device in setup mode. Without WiFi these
+        screens show “No WiFi connection”. The eyes always work.
+      </p>
+      <section class="card">
+        <details>
+          <summary>Settings for the device</summary>
+          <pre id="json"></pre>
+        </details>
+      </section>
+    </main>
+    <div id="sheet" hidden>
+      <div class="pane">
+        <button
+          id="sclose"
+          aria-label="Close"
+          style="
+            position: absolute;
+            top: 10px;
+            right: 12px;
+            width: 36px;
+            height: 36px;
+            border: 0;
+            border-radius: 10px;
+            background: var(--bg);
+            color: var(--tx);
+            font-size: 18px;
+          "
+        >
+          ×
+        </button>
+        <div id="s1" style="display: grid; gap: 10px">
+          <h2>Pair your EyeBuddy</h2>
+          <div class="t2">
+            <button data-pt="scan" class="on">Scan QR</button
+            ><button data-pt="code">Enter code</button>
+          </div>
+          <div id="ps" style="display: grid; gap: 10px">
+            <video id="vid" playsinline muted hidden></video
+            ><button class="big" id="sstart">Open camera</button>
+          </div>
+          <div id="pc" style="display: grid; gap: 10px" hidden>
+            <input
+              id="cin"
+              type="text"
+              maxlength="6"
+              placeholder="6-character code"
+              autocapitalize="characters"
+              autocomplete="off"
+            /><button class="big" id="cgo">Pair</button>
+          </div>
+          <p class="fine" id="pm">
+            The code is on your EyeBuddy’s screen and on its card.
+          </p>
+        </div>
+        <div id="s2" style="display: grid; gap: 10px" hidden>
+          <h2>Add your WiFi</h2>
+          <p class="fine" style="text-align: left; margin: 0">
+            Your EyeBuddy works with 2.4 GHz WiFi only.
+          </p>
+          <input
+            id="wn1"
+            type="text"
+            placeholder="WiFi name"
+            autocomplete="off"
+          /><input
+            id="wp"
+            type="password"
+            placeholder="WiFi password"
+            autocomplete="off"
+          /><button class="big" id="wgo">Send to device</button>
+          <p class="fine" id="wm"></p>
+          <button class="gh2" id="unp">Unpair this device</button>
+        </div>
+      </div>
+    </div>
+    <div class="bar">
+      <button id="save">Save changes</button
+      ><button id="copy" class="gh">Copy settings</button>
+    </div>
+    <div id="toast"></div>
+    <script>
+      const $ = (s) => document.querySelector(s),
+        $$ = (s) => [...document.querySelectorAll(s)];
+      const EYES = [
+        "Classic",
+        "Round",
+        "Happy",
+        "Sleepy",
+        "Anime",
+        "Angry",
+        "Sad",
+        "Heart",
+        "Cat",
+        "Robot",
+      ];
+      const ANIMS = ["Idle", "Wink", "Dizzy", "Bounce", "Scan", "Drowsy"];
+      const D = {
+        eye: 0,
+        anim: 0,
+        speed: 5,
+        showName: false,
+        name: "",
+        nameMode: "startup",
+        time: true,
+        h24: false,
+        date: true,
+        weather: true,
+        city: "Ahmedabad",
+        unit: "C",
+        humidity: true,
+        wind: true,
+        countdown: false,
+        cdLabel: "",
+        cdDate: "",
+        message: false,
+        msg: "",
+        night: false,
+        cute: true,
+        angry: true,
+        sad: true,
+        shake: true,
+      };
+      let S = { ...D };
+      try {
+        Object.assign(S, JSON.parse(localStorage.getItem("eyebuddy") || "{}"));
+      } catch (e) {}
+      let mode = "eyes",
+        T = 0;
+      const W = "#4ff",
+        K = "#000";
+      const persist = () => {
+        try {
+          localStorage.setItem("eyebuddy", JSON.stringify(S));
+        } catch (e) {}
+      };
+
+      function eye(c, st, cx, h, px, py, sd) {
+        const cy = 32;
+        h = Math.max(h, 2);
+        const rr = (x, y, w, hh, r) => {
+          r = Math.max(0, Math.min(r, hh / 2, w / 2));
+          c.beginPath();
+          c.moveTo(x + r, y);
+          c.arcTo(x + w, y, x + w, y + hh, r);
+          c.arcTo(x + w, y + hh, x, y + hh, r);
+          c.arcTo(x, y + hh, x, y, r);
+          c.arcTo(x, y, x + w, y, r);
+          c.closePath();
+          c.fill();
+        };
+        const dot = (x, y, r, col) => {
+          c.fillStyle = col;
+          c.beginPath();
+          c.arc(x, y, r, 0, 7);
+          c.fill();
+        };
+        const tri = (a, b, d, e, f, g) => {
+          c.fillStyle = K;
+          c.beginPath();
+          c.moveTo(a, b);
+          c.lineTo(d, e);
+          c.lineTo(f, g);
+          c.fill();
+        };
+        c.fillStyle = W;
+        if (st === 0) {
+          rr(cx - 18, cy - h / 2, 36, h, 10);
+          if (h > 24) {
+            dot(cx + px, cy + py, 7, K);
+            dot(cx + px + 2, cy + py - 2, 2, W);
+          }
+        } else if (st === 1) {
+          const q = h * 0.9;
+          rr(cx - 18, cy - q / 2, 36, q, 18);
+          if (q > 22) {
+            dot(cx + px, cy + py, 10, K);
+            dot(cx + px - 3, cy + py - 3, 3, W);
+          }
+        } else if (st === 2) {
+          if (h > 16) {
+            c.strokeStyle = W;
+            c.lineWidth = 6;
+            c.lineCap = "round";
+            c.beginPath();
+            c.arc(cx + px / 2, 40 + py / 2, 13, Math.PI * 1.08, Math.PI * 1.92);
+            c.stroke();
+          } else rr(cx - 14, 31, 28, 5, 2);
+        } else if (st === 3) {
+          const q = h * 0.85,
+            t = cy + 4 - q / 2;
+          rr(cx - 18, t, 36, q, 12);
+          if (q > 18) dot(cx + px / 2, cy + 4 + q * 0.1, 6, K);
+          c.fillStyle = K;
+          c.fillRect(cx - 19, t - 1, 38, q * 0.45 + 1);
+        } else if (st === 4) {
+          const q = h * 1.05;
+          rr(cx - 15, cy - q / 2, 30, q, 14);
+          if (q > 24) {
+            const a = cx + px * 0.6,
+              b = cy + py * 0.6;
+            dot(a, b + 2, 11, K);
+            dot(a - 4, b - 3, 4, W);
+            dot(a + 4, b + 6, 2, W);
+          }
+        } else if (st === 5) {
+          const q = h * 0.85,
+            t = cy - q / 2;
+          rr(cx - 18, t, 36, q, 6);
+          if (q > 20) dot(cx - sd * 3 + px, cy + py + 4, 5, K);
+          tri(
+            cx - 19,
+            t - 1,
+            cx + 19,
+            t - 1,
+            sd < 0 ? cx + 19 : cx - 19,
+            t + q * 0.5,
+          );
+        } else if (st === 6) {
+          const q = h * 0.85,
+            t = cy - q / 2;
+          rr(cx - 18, t, 36, q, 8);
+          if (q > 20) dot(cx + px, cy + py + 5, 7, K);
+          tri(
+            cx - 19,
+            t - 1,
+            cx + 19,
+            t - 1,
+            sd < 0 ? cx - 19 : cx + 19,
+            t + q * 0.5,
+          );
+          if (h > 24) dot(cx + sd * 10, cy + q / 2 + 4 + ((T * 18) % 10), 2, W);
+        } else if (st === 7) {
+          c.save();
+          c.translate(cx, cy + 2);
+          const s = (h / 40) * (1 + 0.08 * Math.sin(T * 8));
+          c.scale(s, s);
+          c.beginPath();
+          c.moveTo(0, 12);
+          c.bezierCurveTo(-26, -4, -14, -22, 0, -9);
+          c.bezierCurveTo(14, -22, 26, -4, 0, 12);
+          c.fill();
+          c.restore();
+        } else if (st === 8) {
+          rr(cx - 18, cy - h / 2, 36, h, 16);
+          if (h > 20) {
+            c.fillStyle = K;
+            c.beginPath();
+            c.ellipse(cx + px, cy + py, 3, h * 0.36, 0, 0, 7);
+            c.fill();
+          }
+        } else {
+          c.fillRect(cx - 17, cy - h / 2, 34, h);
+          if (h > 20) {
+            c.fillStyle = K;
+            c.fillRect(cx + px - 5, cy + py - 5, 10, 10);
+            c.fillRect(cx - 17, cy - h / 2 + ((T * 30) % h), 34, 2);
+          }
+        }
+      }
+      function pose(a, t0) {
+        const t = t0 * (0.5 + S.speed / 5);
+        let px = Math.sin(t * 0.9) * 5,
+          py = Math.sin(t * 0.6) * 3,
+          oy = 0;
+        const per = 3.2,
+          ph = t % per,
+          b = ph > per - 0.3 ? (ph - (per - 0.3)) / 0.3 : -1,
+          bh = 4 + 36 * (b < 0 ? 1 : Math.abs(1 - 2 * b));
+        let hl = bh,
+          hr = bh;
+        if (a === 1) hr = t % 4 > 3.3 ? 6 : bh;
+        if (a === 2) {
+          hl = hr = 40;
+          px = Math.cos(t * 5) * 6;
+          py = Math.sin(t * 5) * 4;
+        }
+        if (a === 3) oy = -Math.abs(Math.sin(t * 3)) * 5;
+        if (a === 4) {
+          hl = hr = 40;
+          px = Math.sin(t * 2.2) * 7;
+          py = 0;
+        }
+        if (a === 5) {
+          hl = hr = 24 + 14 * Math.sin(t * 0.8);
+          px *= 0.4;
+          py = 3;
+        }
+        return { hl, hr, px, py, oy };
+      }
+      function txt(c, s, x, y, sz) {
+        c.font = "bold " + sz + "px ui-monospace,Menlo,monospace";
+        c.textAlign = "center";
+        c.textBaseline = "top";
+        c.fillText(s, x, y);
+      }
+      function scene0(c) {
+        c.fillStyle = K;
+        c.fillRect(0, 0, 128, 64);
+        c.fillStyle = W;
+        if (mode === "eyes") {
+          const p = pose(S.anim, T);
+          c.save();
+          c.translate(0, p.oy);
+          eye(c, S.eye, 38, p.hl, p.px, p.py, -1);
+          eye(c, S.eye, 90, p.hr, p.px, p.py, 1);
+          c.restore();
+        } else if (mode === "name") {
+          const n = (S.name || "Friend").slice(0, 12);
+          txt(c, "Hello,", 64, 8, 13);
+          txt(c, n, 64, 26, n.length > 8 ? 17 : 24);
+        } else if (mode === "time") {
+          txt(
+            c,
+            (S.h24 ? "22" : "10") + (Math.floor(T) % 2 ? " " : ":") + "45",
+            64,
+            5,
+            28,
+          );
+          if (S.date) txt(c, "Sun, 06 Dec 2026", 64, 40, 9);
+          txt(c, S.h24 ? "" : "PM", 64, 52, 9);
+        } else {
+          c.beginPath();
+          c.arc(24, 24, 7, 0, 7);
+          c.fill();
+          for (let i = 0; i < 8; i++) {
+            const a = (i * Math.PI) / 4;
+            c.beginPath();
+            c.moveTo(24 + Math.cos(a) * 10, 24 + Math.sin(a) * 10);
+            c.lineTo(24 + Math.cos(a) * 14, 24 + Math.sin(a) * 14);
+            c.strokeStyle = W;
+            c.lineWidth = 2;
+            c.stroke();
+          }
+          txt(c, (S.unit === "C" ? 32 : 90) + "\u00b0" + S.unit, 88, 8, 24);
+          txt(c, "Clear sky", 64, 38, 10);
+          txt(
+            c,
+            [S.humidity ? "Hum 45%" : "", S.wind ? "Wind 9km/h" : ""]
+              .filter(Boolean)
+              .join("  "),
+            64,
+            52,
+            8,
+          );
+        }
+      }
+      const cx = $("#cv").getContext("2d");
+      (function loop() {
+        T = performance.now() / 1000;
+        scene(cx);
+        requestAnimationFrame(loop);
+      })();
+
+      // thumbnails
+      $("#eyes").innerHTML = EYES.map(
+        (n, i) =>
+          `<button class="opt" data-i="${i}"><canvas width="128" height="64"></canvas>${n}</button>`,
+      ).join("");
+      $$("#eyes canvas").forEach((cv, i) => {
+        const c = cv.getContext("2d");
+        c.fillStyle = K;
+        c.fillRect(0, 0, 128, 64);
+        T = 0.4;
+        eye(c, i, 38, 40, 0, 0, -1);
+        eye(c, i, 90, 40, 0, 0, 1);
+      });
+      $("#anims").innerHTML = ANIMS.map(
+        (n, i) => `<button class="opt" data-i="${i}">${n}</button>`,
+      ).join("");
+      $("#tabs").innerHTML = [
+        ["eyes", "Eyes"],
+        ["name", "Name"],
+        ["time", "Time"],
+        ["weather", "Weather"],
+      ]
+        .map(([k, l]) => `<button data-t="${k}">${l}</button>`)
+        .join("");
+
+      const row = (k, l, b, m) =>
+        `<label class="row"><span>${l}${b ? `<i class="b ${b === "w" ? "w" : "o"}">${b === "w" ? "Needs WiFi" : "Works offline"}</i>` : ""}</span><input class="sw" type="checkbox" data-k="${k}" data-m="${m || ""}"></label>`;
+      $("#rx").innerHTML =
+        row("cute", "Giggle when tapped", "o", "eyes") +
+        row("angry", "Angry when poked", "o", "eyes") +
+        row("sad", "Sad when held", "o", "eyes") +
+        row("shake", "Dizzy when shaken", "o", "eyes");
+      $("#scr").innerHTML =
+        row("time", "Time", "w", "time") +
+        row("h24", "24-hour clock", "", "time") +
+        row("date", "Date", "w", "time") +
+        row("weather", "Temperature and weather", "w", "weather") +
+        `<div class="sub" id="cityBox"><input type="text" data-k="city" data-m="weather" placeholder="City" autocomplete="off"><select data-k="unit" data-m="weather"><option value="C">Celsius (°C)</option><option value="F">Fahrenheit (°F)</option></select></div>` +
+        row("humidity", "Humidity", "w", "weather") +
+        row("wind", "Wind speed", "w", "weather") +
+        row("countdown", "Countdown to a day", "w", "") +
+        `<div class="sub" id="cdBox"><input type="text" data-k="cdLabel" placeholder="Event, e.g. Birthday" maxlength="14" autocomplete="off"><input type="date" data-k="cdDate"></div>` +
+        row("message", "Message from me", "w", "") +
+        `<div class="sub" id="msgBox"><input type="text" data-k="msg" placeholder="e.g. Good luck today!" maxlength="40" autocomplete="off"></div>` +
+        row("night", "Sleepy eyes at night", "w", "");
+
+      const NEED = [
+        "time",
+        "date",
+        "weather",
+        "humidity",
+        "wind",
+        "countdown",
+        "message",
+        "night",
+      ];
+      function sync() {
+        $$("[data-k]").forEach((e) => {
+          if (e === document.activeElement && e.type !== "checkbox") return;
+          const v = S[e.dataset.k];
+          e.type === "checkbox" ? (e.checked = !!v) : (e.value = v);
+        });
+        $("#nameBox").hidden = !S.showName;
+        $("#cityBox").hidden = !S.weather;
+        $("#cdBox").hidden = !S.countdown;
+        $("#msgBox").hidden = !S.message;
+        $("#wn").hidden = !NEED.some((k) => S[k]);
+        $$("#eyes .opt").forEach((b, i) =>
+          b.classList.toggle("on", i === S.eye),
+        );
+        $$("#anims .opt").forEach((b, i) =>
+          b.classList.toggle("on", i === S.anim),
+        );
+        $$("#tabs button").forEach((b) =>
+          b.classList.toggle("on", b.dataset.t === mode),
+        );
+        $("#json").textContent = JSON.stringify(S, null, 1);
+      }
+      document.addEventListener("input", (e) => {
+        const t = e.target,
+          k = t.dataset && t.dataset.k;
+        if (!k) return;
+        S[k] =
+          t.type === "checkbox"
+            ? t.checked
+            : t.type === "range"
+              ? +t.value
+              : t.value;
+        if (t.dataset.m) mode = t.dataset.m;
+        persist();
+        sync();
+      });
+      document.addEventListener("click", (e) => {
+        const o = e.target.closest(".opt"),
+          t = e.target.closest("[data-t]");
+        if (o) {
+          const i = +o.dataset.i;
+          if (o.parentNode.id === "eyes") {
+            S.eye = i;
+          } else S.anim = i;
+          mode = "eyes";
+          persist();
+          sync();
+        }
+        if (t) {
+          mode = t.dataset.t;
+          sync();
+        }
+      });
+      const toast = (m) => {
+        const t = $("#toast");
+        t.textContent = m;
+        t.classList.add("on");
+        setTimeout(() => t.classList.remove("on"), 2200);
+      };
+      $("#save").onclick = () => {
+        persist();
+        toast("Saved. It will reach your EyeBuddy once it’s online.");
+      };
+      $("#copy").onclick = () => {
+        try {
+          navigator.clipboard.writeText(JSON.stringify(S, null, 2)).then(
+            () => toast("Settings copied"),
+            () => toast("Could not copy"),
+          );
+        } catch (e) {
+          toast("Could not copy");
+        }
+      };
+      const id = decodeURIComponent(location.hash.slice(1));
+      var ov = null,
+        imgData = null,
+        srcImg = null,
+        stm = null,
+        tn = 0,
+        mi = 0;
+      Object.assign(S, {
+        msgs: S.msgs || ["Hello, how are you?"],
+        taps: S.taps || ["happy", "sad"],
+        dev: S.dev || "",
+        fit: S.fit || "fit",
+        dither: S.dither !== false,
+        invert: !!S.invert,
+        img: S.img || "",
+        every: S.every || "60",
+      });
+      const CODE = /^[A-Z0-9]{6}$/,
+        esc = (s) => s.replace(/[&<>]/g, (c) => "&#" + c.charCodeAt(0) + ";");
+      const ACT = {
+        happy: ["Happy face", { eye: 2 }],
+        sad: ["Sad face", { eye: 6 }],
+        angry: ["Angry face", { eye: 5 }],
+        giggle: ["Cute eyes", { eye: 4 }],
+        heart: ["Heart eyes", { eye: 7 }],
+        wink: ["Wink", { anim: 1 }],
+        dizzy: ["Dizzy", { anim: 2 }],
+        sleepy: ["Sleepy", { eye: 3 }],
+        cat: ["Cat eyes", { eye: 8 }],
+        robot: ["Robot eyes", { eye: 9 }],
+        msg: ["Show a message", { msg: 1 }],
+        pic: ["Show my picture", { img: 1 }],
+        time: ["Show the time", { mode: "time" }],
+        wx: ["Show the weather", { mode: "weather" }],
+      };
+      imgData = document.createElement("canvas");
+      imgData.width = 128;
+      imgData.height = 64;
+      function paintBits(b) {
+        const c = imgData.getContext("2d");
+        c.fillStyle = K;
+        c.fillRect(0, 0, 128, 64);
+        c.fillStyle = W;
+        for (let y = 0; y < 64; y++)
+          for (let x = 0; x < 128; x++)
+            if (b[y * 16 + (x >> 3)] & (128 >> (x & 7))) c.fillRect(x, y, 1, 1);
+      }
+      if (S.img) {
+        try {
+          paintBits(Uint8Array.from(atob(S.img), (c) => c.charCodeAt(0)));
+        } catch (e) {
+          S.img = "";
+        }
+      }
+      function buildImg() {
+        if (!srcImg) return;
+        const t = document.createElement("canvas");
+        t.width = 128;
+        t.height = 64;
+        const c = t.getContext("2d");
+        c.fillStyle = "#000";
+        c.fillRect(0, 0, 128, 64);
+        const k = (S.fit === "fill" ? Math.max : Math.min)(
+            128 / srcImg.width,
+            64 / srcImg.height,
+          ),
+          w = srcImg.width * k,
+          h = srcImg.height * k;
+        c.drawImage(srcImg, (128 - w) / 2, (64 - h) / 2, w, h);
+        const d = c.getImageData(0, 0, 128, 64).data,
+          g = new Float32Array(8192),
+          by = new Uint8Array(1024);
+        for (let i = 0; i < 8192; i++)
+          g[i] = 0.3 * d[i * 4] + 0.59 * d[i * 4 + 1] + 0.11 * d[i * 4 + 2];
+        for (let y = 0; y < 64; y++)
+          for (let x = 0; x < 128; x++) {
+            const i = y * 128 + x,
+              o = g[i],
+              n = o > 128 ? 255 : 0,
+              e = o - n;
+            if (S.dither) {
+              if (x < 127) g[i + 1] += (e * 7) / 16;
+              if (y < 63) {
+                if (x > 0) g[i + 127] += (e * 3) / 16;
+                g[i + 128] += (e * 5) / 16;
+                if (x < 127) g[i + 129] += e / 16;
+              }
+            }
+            let on = n > 0;
+            if (S.invert) on = !on;
+            if (on) by[y * 16 + (x >> 3)] |= 128 >> (x & 7);
+          }
+        S.img = btoa(String.fromCharCode(...by));
+        paintBits(by);
+        persist();
+        sync();
+      }
+      function wrapText(c, s) {
+        const L = [];
+        let l = "";
+        s.split(" ").forEach((x) => {
+          if ((l + " " + x).trim().length > 14 && l) {
+            L.push(l);
+            l = x;
+          } else l = (l + " " + x).trim();
+        });
+        if (l) L.push(l);
+        L.slice(0, 3).forEach((t, i, a) =>
+          txt(c, t.slice(0, 16), 64, 32 - a.length * 7 + i * 14, 12),
+        );
+      }
+      function scene(c) {
+        const o = ov && T < ov.until ? ov : null;
+        if (o && (o.img || o.text)) {
+          c.fillStyle = K;
+          c.fillRect(0, 0, 128, 64);
+          c.fillStyle = W;
+          if (o.img) {
+            if (S.img) c.drawImage(imgData, 0, 0);
+            else txt(c, "No picture yet", 64, 28, 10);
+          } else wrapText(c, o.text);
+          return;
+        }
+        const se = S.eye,
+          sa = S.anim,
+          sm = mode;
+        if (o) {
+          if (o.eye != null) S.eye = o.eye;
+          if (o.anim != null) S.anim = o.anim;
+          if (o.mode) mode = o.mode;
+        }
+        scene0(c);
+        S.eye = se;
+        S.anim = sa;
+        mode = sm;
+      }
+      function tapPreview() {
+        const k = S.taps[tn++ % S.taps.length];
+        if (!k || !ACT[k]) return;
+        const a = ACT[k][1],
+          o = { ...a, until: T + 3 };
+        if (a.msg)
+          o.text = S.msgs.length ? S.msgs[mi++ % S.msgs.length] : "Hello!";
+        ov = o;
+        if (!a.mode) mode = "eyes";
+        sync();
+      }
+      $("#cv").onclick = tapPreview;
+      $("#up").onclick = () => $("#file").click();
+      $("#file").onchange = (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        const im = new Image();
+        im.onload = () => {
+          srcImg = im;
+          buildImg();
+          ov = { img: 1, until: T + 4 };
+          mode = "eyes";
+          sync();
+        };
+        im.src = URL.createObjectURL(f);
+      };
+      $("#imgo").innerHTML =
+        `<div class='sub' style='margin-top:10px'><label class='l'>Fit</label><select data-k='fit' data-r='1'><option value='fit'>Fit inside the screen</option><option value='fill'>Fill the screen</option></select></div><label class='row'><span>Smooth shading</span><input class='sw' type='checkbox' data-k='dither' data-r='1'></label><label class='row'><span>Invert black and white</span><input class='sw' type='checkbox' data-k='invert' data-r='1'></label>`;
+      document.addEventListener("input", (e) => {
+        if (e.target.dataset && e.target.dataset.r) buildImg();
+      });
+      $("#madd").onclick = () => {
+        const i = $("#mnew"),
+          v = i.value.trim();
+        if (v && S.msgs.length < 20) {
+          S.msgs.push(v.slice(0, 60));
+          i.value = "";
+          persist();
+          sync();
+        }
+      };
+      $("#tadd").onclick = () => {
+        if (S.taps.length < 10) {
+          S.taps.push("heart");
+          persist();
+          sync();
+        }
+      };
+      document.addEventListener("change", (e) => {
+        const d = e.target.dataset;
+        if (d && d.ti != null) {
+          S.taps[+d.ti] = e.target.value;
+          persist();
+          sync();
+        }
+      });
+      const show = (p) => {
+        $("#ps").hidden = p !== "scan";
+        $("#pc").hidden = p !== "code";
+        $$("[data-pt]").forEach((b) =>
+          b.classList.toggle("on", b.dataset.pt === p),
+        );
+      };
+      document.addEventListener("click", (e) => {
+        const d = e.target.dataset || {};
+        if (d.x != null) S.msgs.splice(+d.x, 1);
+        else if (d.tx != null) S.taps.splice(+d.tx, 1);
+        else if (d.p != null) {
+          ov = { text: S.msgs[+d.p], until: T + 3 };
+          mode = "eyes";
+          sync();
+          return;
+        } else if (d.pt) {
+          show(d.pt);
+          return;
+        } else return;
+        persist();
+        sync();
+      });
+      const pm = (t) => {
+        $("#pm").textContent = t;
+      };
+      function stopCam() {
+        if (stm) stm.getTracks().forEach((t) => t.stop());
+        stm = null;
+        $("#vid").hidden = true;
+      }
+      function pairWith(c) {
+        stopCam();
+        S.dev = c;
+        persist();
+        sync();
+      }
+      async function scan() {
+        try {
+          if (!("BarcodeDetector" in window)) throw 0;
+          stm = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: "environment" },
+          });
+          const v = $("#vid");
+          v.srcObject = stm;
+          v.hidden = false;
+          await v.play();
+          const bd = new BarcodeDetector({ formats: ["qr_code"] });
+          const tick = async () => {
+            if (!stm) return;
+            try {
+              const r = await bd.detect(v);
+              if (r[0]) {
+                const c = r[0].rawValue.split(/[#=/]/).pop().toUpperCase();
+                if (CODE.test(c)) {
+                  pairWith(c);
+                  return;
+                }
+              }
+            } catch (e) {}
+            requestAnimationFrame(tick);
+          };
+          tick();
+        } catch (e) {
+          stopCam();
+          show("code");
+          pm(
+            "Scanning isn’t available here. Type the code from your device instead.",
+          );
+        }
+      }
+      $("#pairBtn").onclick = () => {
+        $("#sheet").hidden = false;
+      };
+      $("#sclose").onclick = () => {
+        $("#sheet").hidden = true;
+        stopCam();
+      };
+      $("#sstart").onclick = scan;
+      $("#cgo").onclick = () => {
+        const c = $("#cin").value.trim().toUpperCase();
+        if (CODE.test(c)) pairWith(c);
+        else pm("Enter the 6 letters and numbers shown on your device.");
+      };
+      $("#wgo").onclick = () => {
+        $("#wm").textContent = $("#wn1").value.trim()
+          ? "Demo mode: nothing is sent to a real device yet."
+          : "Type your WiFi name first.";
+        $("#wp").value = "";
+      };
+      $("#unp").onclick = () => {
+        S.dev = "";
+        persist();
+        sync();
+      };
+      const hc = id.toUpperCase();
+      if (CODE.test(hc) && !S.dev) {
+        S.dev = hc;
+        persist();
+      }
+      function extra() {
+        $("#pairBtn").textContent = S.dev ? "Paired " + S.dev : "Pair device";
+        $("#s1").hidden = !!S.dev;
+        $("#s2").hidden = !S.dev;
+        $("#msgs").innerHTML = S.msgs
+          .map(
+            (m, i) =>
+              `<div class='item'><button data-p='${i}' aria-label='Preview'>▶</button><span>${esc(m)}</span><button data-x='${i}' aria-label='Remove'>×</button></div>`,
+          )
+          .join("");
+        $("#taps").innerHTML = S.taps
+          .map(
+            (k, i) =>
+              `<div class='item'><b>Touch ${i + 1}</b><select data-ti='${i}'>${Object.entries(
+                ACT,
+              )
+                .map(
+                  ([a, v]) =>
+                    `<option value='${a}'${a === k ? " selected" : ""}>${v[0]}</option>`,
+                )
+                .join(
+                  "",
+                )}</select><button data-tx='${i}' aria-label='Remove'>×</button></div>`,
+          )
+          .join("");
+        const p = $("#imgp");
+        p.hidden = !S.img;
+        if (S.img) p.getContext("2d").drawImage(imgData, 0, 0);
+      }
+      const _s = sync;
+      sync = () => {
+        _s();
+        extra();
+      };
+      sync();
+    </script>
+  </body>
+</html>
