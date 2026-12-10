@@ -1295,7 +1295,7 @@
       };
       $("#wgo").onclick = () => {
         $("#wm").textContent = $("#wn1").value.trim()
-          ? "Demo mode: nothing is sent to a real device yet."
+          ? "Use the QR setup in Step 1 to send WiFi to Buddy."
           : "Type your WiFi name first.";
         $("#wp").value = "";
       };
@@ -1442,11 +1442,10 @@
 
       $("#s2").innerHTML =
         '<h2>Your EyeBuddy</h2><p class="fine" id="ds" style="text-align:left;margin:0"></p>' +
-        '<p class="fine" style="text-align:left;margin:0">To change its WiFi, touch and hold the sensor while plugging it in. ' +
-        'It opens a WiFi called EyeBuddy-' + "CODE" + ' (join it, then open 192.168.4.1).</p>' +
+        '<p class="fine" style="text-align:left;margin:0">To change its WiFi, hold the sensor on Buddy while plugging it in, or use Menu → Settings → QR WiFi setup, then scan the QR with your phone camera.</p>' +
         '<button class="gh2" id="unp">Unpair this device</button>';
       $("#s2").querySelector(".fine:nth-of-type(2)").textContent =
-        "To change its WiFi, touch and hold the sensor while plugging it in. It opens a WiFi called EyeBuddy-(your code). Join it, then open 192.168.4.1.";
+        "To change its WiFi, hold the sensor on Buddy while plugging it in (or Menu → Settings → QR WiFi setup), then scan the QR code on its screen with your phone camera.";
       $("#unp").onclick = () => { S.dev = ""; online = null; persist(); sync(); };
 
       $("#save").onclick = () => { persist(); pushNow(true); };
@@ -1471,8 +1470,26 @@
       }
       const blePanel=document.createElement('div');
       blePanel.style.cssText='display:grid;gap:8px;margin:12px 0';
-      blePanel.innerHTML='<h3>QR Wi-Fi setup</h3><p class="fine">On Buddy select Online or Settings → QR WiFi setup. On your Android phone open Wi-Fi settings, select your connected network, tap Add device and scan the QR on Buddy. Once Wi-Fi connects, return here and enter the pairing code below. If QR setup is unavailable, use Bluetooth.</p><button class="big" id="bleStart">Set up with Bluetooth</button><select id="bleNetworks" hidden></select><input id="bleSSID" placeholder="WiFi name (2.4 GHz)" hidden><input id="blePass" type="password" placeholder="WiFi password" autocomplete="off" minlength="8" maxlength="63" required hidden><button class="big" id="bleConnect" hidden>Connect Buddy</button><p id="bleStatus" class="fine" role="status"></p>';
+      blePanel.innerHTML=
+        '<h3>Step 1 · Connect Buddy to WiFi</h3>'+
+        '<ol class="fine" style="text-align:left;margin:0;padding-left:20px;display:grid;gap:6px">'+
+        '<li>On Buddy choose <b>Online</b>. A <b>QR code</b> appears on its screen (later: Menu → Settings → QR WiFi setup).</li>'+
+        '<li>Open your phone’s normal <b>Camera</b> app (or Google Lens) and scan that QR. Tap <b>Join</b> when your phone asks to join <b>Buddy-XXXXXX</b>.</li>'+
+        '<li>The Buddy setup page opens by itself. If it doesn’t, open <b>192.168.4.1</b> in your browser.</li>'+
+        '<li>Tap your <b>2.4 GHz</b> WiFi, type its password and tap <b>Connect Buddy</b>. Buddy tests the password, saves it and restarts.</li>'+
+        '<li>Use this <b>server address</b> on that page: <b id="srvAddr"></b> <button class="gh2" id="srvCopy" type="button" style="padding:4px 10px">Copy</button></li>'+
+        '</ol>'+
+        '<p class="fine" style="text-align:left;margin:0">Then do <b>Step 2</b> below: pair with the 6-character code shown on Buddy.</p>'+
+        '<details style="margin-top:6px"><summary class="fine" style="cursor:pointer">QR not working? Set up with Bluetooth instead (Android Chrome)</summary>'+
+        '<div style="display:grid;gap:8px;margin-top:8px">'+
+        '<button class="big" id="bleStart">Set up with Bluetooth</button><select id="bleNetworks" hidden></select>'+
+        '<input id="bleSSID" placeholder="WiFi name (2.4 GHz)" hidden>'+
+        '<input id="blePass" type="password" placeholder="WiFi password (empty if open)" autocomplete="off" maxlength="63" hidden>'+
+        '<button class="big" id="bleConnect" hidden>Connect Buddy</button><p id="bleStatus" class="fine" role="status"></p></div></details>'+
+        '<h3 style="margin-top:10px">Step 2 · Pair</h3>';
       document.querySelector('#s1').before(blePanel);
+      document.querySelector('#srvAddr').textContent=location.origin;
+      document.querySelector('#srvCopy').onclick=async()=>{try{await navigator.clipboard.writeText(location.origin);toast('Server address copied');}catch(e){toast('Copy failed. Type: '+location.origin);}};
       const bsText=t=>document.querySelector('#bleStatus').textContent=t;
       const bssid=document.querySelector('#bleSSID'), bp=document.querySelector('#blePass'), bn=document.querySelector('#bleNetworks'), bc=document.querySelector('#bleConnect');
       bn.onchange=()=>{bssid.value=bn.value;};
@@ -1495,9 +1512,8 @@
         bc.disabled=true;
         try {
           if(!bssid.value)throw Error('Enter WiFi name.');
-          if(!bp.value)throw Error('Enter WiFi password.');
-          const passBytes=new TextEncoder().encode(bp.value).length;
-          if(passBytes<8||passBytes>63)throw Error('WiFi password must be 8–63 bytes.');
+                    const passBytes=new TextEncoder().encode(bp.value).length;
+          if(passBytes&&(passBytes<8||passBytes>63))throw Error('WiFi password must be 8–63 characters (or empty for an open network).');
           let r=await buddyCommand({op:'connect',ssid:bssid.value,pass:bp.value,passBytes,server:location.origin},700);
           if(r.status==='connecting' && r.passBytes!==passBytes)throw Error('Password transfer could not be verified. Retry.');
           if(r.status!=='connecting')throw Error('Device rejected settings: '+r.status);

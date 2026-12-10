@@ -1,28 +1,24 @@
 /*
- * EyeBuddy firmware  -  ESP32 Super Mini + SSD1306 128x64 OLED + touch sensor
+ * Buddy (EyeBuddy) firmware  -  ESP32-C3 Super Mini + SSD1306 128x64 OLED + touch sensor
  *
  * Libraries (Library Manager): Adafruit SSD1306, Adafruit GFX, ArduinoJson (v7)
- * Board: "ESP32C3 Dev Module" (Super Mini), USB CDC On Boot: Enabled
+ * Nothing else to install: the QR code generator is built into this file.
+ * Board: "ESP32C3 Dev Module" (Super Mini), USB CDC On Boot: Enabled, ESP32 Arduino core 3.x
  *
- * First start:
- *   1. The OLED shows a 6-character PAIRING CODE. Type it in the web app (Pair device).
- *   2. No WiFi saved yet, so it opens a network called EyeBuddy-<code>.
- *      Join it with your phone, open http://192.168.4.1, enter WiFi + server address.
- *   To change WiFi later: hold the touch sensor while plugging the device in.
+ * FIRST START (WiFi setup with a QR code):
+ *   1. Choose "Online" on the Buddy screen. A QR code appears on the OLED.
+ *   2. Scan it with your phone's normal CAMERA app (or Google Lens). Your phone joins "Buddy-<code>".
+ *   3. The setup page opens by itself (if not, open http://192.168.4.1). Pick your 2.4 GHz WiFi,
+ *      type the password, tap Connect. Buddy tests the WiFi, saves it and restarts.
+ *   4. On the website tap "Pair device" and enter the 6-character pairing code shown on Buddy.
+ *   Change WiFi later: Menu > Settings > QR WiFi setup, or hold the touch sensor while plugging in power.
+ *   Bluetooth setup (Android Chrome) is still available in Settings as a backup.
  *
  * Touch:  tap = next action from your list | 3+ quick taps = angry | hold = games menu
  */
+
 #include <Wire.h>
 #include <BLEDevice.h>
-#include <sdkconfig.h>
-#if defined(CONFIG_ESP_WIFI_DPP_SUPPORT) && CONFIG_ESP_WIFI_DPP_SUPPORT && __has_include(<esp_dpp.h>) && __has_include(<qrcode.h>)
-#define BUDDY_DPP 1
-#include <esp_dpp.h>
-#include <esp_wifi.h>
-#include <qrcode.h>
-#else
-#define BUDDY_DPP 0
-#endif
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <freertos/FreeRTOS.h>
@@ -31,6 +27,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
+#include <DNSServer.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <time.h>
@@ -1485,7 +1482,10 @@ void startWifi() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   // WiFi.setTxPower(WIFI_POWER_8_5dBm);   // uncomment if your Super Mini struggles to connect
-  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  WiFi.setMinSecurity(wifiPass.length() ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN);
+#endif
+  WiFi.begin(wifiSsid.c_str(), wifiPass.length() ? wifiPass.c_str() : nullptr);
 }
 
 String esc(String s) {
@@ -1493,57 +1493,357 @@ String esc(String s) {
   return s;
 }
 
-void runPortal() {
-  WiFi.mode(WIFI_STA);
-  int n = WiFi.scanNetworks();
-  String opts;
-  for (int i = 0; i < n && i < 15; i++) opts += "<option value=\"" + esc(WiFi.SSID(i)) + "\">";
-  String ap = String("EyeBuddy-") + CODE;
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(ap.c_str());
+// ======================= TINY QR ENCODER (built in, no library needed) =======================
+// Byte mode, error correction L, versions 1-5 (max 106 bytes). Used for the WiFi-setup QR.
+#define BQ_MAXV 5
+#define BQ_MAXN (17 + 4 * BQ_MAXV)
+static const uint8_t BQ_DATA_CW[6] = { 0, 19, 34, 55, 80, 108 };   // data codewords per version (ECC L, single block)
+static const uint8_t BQ_EC_CW[6]   = { 0, 7, 10, 15, 20, 26 };     // error-correction codewords per version
+static uint8_t bqMod[BQ_MAXN][BQ_MAXN];   // 1 = dark
+static uint8_t bqFn[BQ_MAXN][BQ_MAXN];    // 1 = function pattern (not data)
+static int bqN = 0;
 
-  display.clearDisplay();
-  display.setTextColor(WH);
-  centerText("WiFi setup", 2, 1);
-  centerText("Join this WiFi:", 16, 1);
-  centerText(ap.c_str(), 28, 1);
-  centerText("then open", 42, 1);
-  centerText("192.168.4.1", 53, 1);
+static uint8_t bqMul(uint8_t a, uint8_t b) {   // multiply in GF(256), polynomial 0x11D
+  uint8_t r = 0;
+  for (int i = 7; i >= 0; i--) { r = (uint8_t)((r << 1) ^ ((r >> 7) * 0x11D)); r ^= (uint8_t)(((b >> i) & 1) * a); }
+  return r;
+}
+static void bqSet(int x, int y, bool dark, bool fn) { bqMod[y][x] = dark; if (fn) bqFn[y][x] = 1; }
+static void bqFinder(int cx, int cy) {   // 7x7 finder centred on (cx,cy) plus its white separator
+  for (int dy = -4; dy <= 4; dy++) for (int dx = -4; dx <= 4; dx++) {
+    int x = cx + dx, y = cy + dy;
+    if (x < 0 || y < 0 || x >= bqN || y >= bqN) continue;
+    int d = max(abs(dx), abs(dy));
+    bqSet(x, y, d != 2 && d != 4, true);
+  }
+}
+static void bqFormat(int mask) {   // ECC L = 01
+  int data = (1 << 3) | mask, rem = data;
+  for (int i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+  int bits = ((data << 10) | rem) ^ 0x5412;
+  for (int i = 0; i <= 5; i++) bqSet(8, i, (bits >> i) & 1, true);
+  bqSet(8, 7, (bits >> 6) & 1, true); bqSet(8, 8, (bits >> 7) & 1, true); bqSet(7, 8, (bits >> 8) & 1, true);
+  for (int i = 9; i < 15; i++) bqSet(14 - i, 8, (bits >> i) & 1, true);
+  for (int i = 0; i < 8; i++) bqSet(bqN - 1 - i, 8, (bits >> i) & 1, true);
+  for (int i = 8; i < 15; i++) bqSet(8, bqN - 15 + i, (bits >> i) & 1, true);
+  bqSet(8, bqN - 8, true, true);   // always-dark module
+}
+static bool bqMasked(int m, int x, int y) {
+  switch (m) {
+    case 0: return (x + y) % 2 == 0;
+    case 1: return y % 2 == 0;
+    case 2: return x % 3 == 0;
+    case 3: return (x + y) % 3 == 0;
+    case 4: return (x / 3 + y / 2) % 2 == 0;
+    case 5: return (x * y) % 2 + (x * y) % 3 == 0;
+    case 6: return ((x * y) % 2 + (x * y) % 3) % 2 == 0;
+    default: return ((x + y) % 2 + (x * y) % 3) % 2 == 0;
+  }
+}
+static long bqPenalty() {
+  long p = 0; int n = bqN;
+  for (int pass = 0; pass < 2; pass++) {            // rule 1: runs of 5+ (rows, then columns)
+    for (int a = 0; a < n; a++) {
+      int run = 1;
+      for (int b = 1; b < n; b++) {
+        bool same = pass ? bqMod[b][a] == bqMod[b - 1][a] : bqMod[a][b] == bqMod[a][b - 1];
+        if (same) { run++; if (run == 5) p += 3; else if (run > 5) p++; } else run = 1;
+      }
+    }
+  }
+  for (int y = 0; y < n - 1; y++) for (int x = 0; x < n - 1; x++) {   // rule 2: 2x2 blocks
+    uint8_t c = bqMod[y][x];
+    if (c == bqMod[y][x + 1] && c == bqMod[y + 1][x] && c == bqMod[y + 1][x + 1]) p += 3;
+  }
+  static const uint8_t pa[11] = { 1,0,1,1,1,0,1,0,0,0,0 }, pb[11] = { 0,0,0,0,1,0,1,1,1,0,1 };
+  for (int a = 0; a < n; a++) for (int b = 0; b + 11 <= n; b++) {   // rule 3: finder-like patterns
+    bool r1a = true, r1b = true, c1a = true, c1b = true;
+    for (int k = 0; k < 11; k++) {
+      if (bqMod[a][b + k] != pa[k]) r1a = false;
+      if (bqMod[a][b + k] != pb[k]) r1b = false;
+      if (bqMod[b + k][a] != pa[k]) c1a = false;
+      if (bqMod[b + k][a] != pb[k]) c1b = false;
+    }
+    p += 40 * ((int)r1a + (int)r1b + (int)c1a + (int)c1b);
+  }
+  long dark = 0;
+  for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) dark += bqMod[y][x];
+  long k = labs(dark * 20 - (long)n * n * 10) / ((long)n * n);
+  p += k * 10;                                       // rule 4: dark/light balance
+  return p;
+}
+// Returns the QR size in modules (21, 25, 29, 33, 37) or 0 if the text is too long.
+static int bqEncode(const char* text) {
+  int len = (int)strlen(text), v = 0;
+  for (int i = 1; i <= BQ_MAXV; i++) if (len <= BQ_DATA_CW[i] - 2) { v = i; break; }
+  if (!v) return 0;
+  int dcw = BQ_DATA_CW[v], ecw = BQ_EC_CW[v];
+  uint8_t cw[108 + 26]; memset(cw, 0, sizeof cw);   // largest supported version (5)
+  int bit = 0;
+  auto put = [&](uint32_t val, int nb) { for (int i = nb - 1; i >= 0; i--, bit++) if ((val >> i) & 1) cw[bit >> 3] |= (uint8_t)(0x80 >> (bit & 7)); };
+  put(4, 4); put((uint32_t)len, 8);
+  for (int i = 0; i < len; i++) put((uint8_t)text[i], 8);
+  int total = dcw * 8;
+  put(0, min(4, total - bit));
+  bit = (bit + 7) & ~7;
+  for (uint8_t pad = 0xEC; bit < total; pad ^= 0xEC ^ 0x11) put(pad, 8);
+  uint8_t gen[32]; memset(gen, 0, sizeof gen); gen[ecw - 1] = 1;     // Reed-Solomon generator polynomial
+  uint8_t root = 1;
+  for (int i = 0; i < ecw; i++) {
+    for (int j = 0; j < ecw; j++) { gen[j] = bqMul(gen[j], root); if (j + 1 < ecw) gen[j] ^= gen[j + 1]; }
+    root = bqMul(root, 0x02);
+  }
+  uint8_t* ec = cw + dcw;
+  for (int i = 0; i < dcw; i++) {
+    uint8_t f = cw[i] ^ ec[0];
+    memmove(ec, ec + 1, ecw - 1); ec[ecw - 1] = 0;
+    for (int j = 0; j < ecw; j++) ec[j] ^= bqMul(gen[j], f);
+  }
+  bqN = 17 + 4 * v;
+  memset(bqMod, 0, sizeof bqMod); memset(bqFn, 0, sizeof bqFn);
+  for (int i = 0; i < bqN; i++) { bqSet(6, i, i % 2 == 0, true); bqSet(i, 6, i % 2 == 0, true); }   // timing
+  bqFinder(3, 3); bqFinder(bqN - 4, 3); bqFinder(3, bqN - 4);
+  if (v >= 2) {   // one alignment pattern, bottom-right
+    int c = bqN - 7;
+    for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) bqSet(c + dx, c + dy, max(abs(dx), abs(dy)) != 1, true);
+  }
+  bqFormat(0);   // reserves the format areas
+  int idx = 0, nbits = (dcw + ecw) * 8;   // zig-zag data placement
+  for (int right = bqN - 1; right >= 1; right -= 2) {
+    if (right == 6) right = 5;
+    for (int j = 0; j < bqN; j++) for (int k = 0; k < 2; k++) {
+      int x = right - k, up = ((right + 1) & 2) == 0, y = up ? bqN - 1 - j : j;
+      if (!bqFn[y][x] && idx < nbits) { bqMod[y][x] = (cw[idx >> 3] >> (7 - (idx & 7))) & 1; idx++; }
+    }
+  }
+  long best = -1; int bestMask = 0;
+  for (int m = 0; m < 8; m++) {
+    for (int y = 0; y < bqN; y++) for (int x = 0; x < bqN; x++) if (!bqFn[y][x] && bqMasked(m, x, y)) bqMod[y][x] ^= 1;
+    bqFormat(m);
+    long pen = bqPenalty();
+    if (best < 0 || pen < best) { best = pen; bestMask = m; }
+    for (int y = 0; y < bqN; y++) for (int x = 0; x < bqN; x++) if (!bqFn[y][x] && bqMasked(m, x, y)) bqMod[y][x] ^= 1;
+  }
+  for (int y = 0; y < bqN; y++) for (int x = 0; x < bqN; x++) if (!bqFn[y][x] && bqMasked(bestMask, x, y)) bqMod[y][x] ^= 1;
+  bqFormat(bestMask);
+  return bqN;
+}
+// =============================================================================================
+
+// ======================= QR WIFI SETUP =======================
+// Buddy opens its own open WiFi "Buddy-<code>" and shows a WiFi QR on the OLED. Scanning it with the
+// phone camera joins that WiFi; the phone then opens this setup page (captive portal) where you pick
+// your home WiFi. Buddy tests the password BEFORE saving, so a typo can never lock it out.
+static const char SETUP_HTML[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Buddy WiFi setup</title>
+<style>
+*{box-sizing:border-box}body{font:16px system-ui,sans-serif;margin:0;padding:18px;background:#0f1115;color:#eef1f6;max-width:460px;margin:auto}
+h1{font-size:22px;margin:4px 0 2px}.sub{color:#9aa4b5;margin:0 0 14px}
+.code{background:#1b2030;border-radius:12px;padding:10px 14px;margin:12px 0;text-align:center;color:#9aa4b5}
+.code b{display:block;font-size:30px;letter-spacing:5px;color:#fff}
+label{display:block;margin:14px 0 6px;font-weight:600}
+input[type=text],input[type=password]{width:100%;padding:13px;border-radius:10px;border:1px solid #333b50;background:#161a24;color:#fff;font-size:16px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.c{border:1px solid #3a4560;background:#1b2030;color:#dfe6f5;border-radius:999px;padding:8px 14px;font-size:14px}
+.row{display:flex;align-items:center;gap:8px;margin-top:8px;color:#9aa4b5;font-size:14px;font-weight:400}
+button.go{width:100%;margin-top:20px;padding:15px;border:0;border-radius:12px;background:#5b8cff;color:#fff;font-size:17px;font-weight:700}
+button.go:disabled{opacity:.5}#m{margin-top:16px;padding:12px 14px;border-radius:10px;display:none;line-height:1.4}
+.i{display:block;background:#1b2030}.o{display:block;background:#12301f;color:#9ff0b8}.e{display:block;background:#3a1a1f;color:#ffb3bd}
+small{color:#7f8aa0;display:block;margin-top:6px;font-weight:400}
+</style></head><body>
+<h1>Buddy WiFi setup</h1><p class="sub">Connect your Buddy to your home WiFi.</p>
+<div class="code">Pairing code<b>%CODE%</b></div>
+<label>Your WiFi name <small>2.4 GHz only (not 5 GHz)</small></label>
+<input id="s" type="text" autocomplete="off" autocapitalize="off" placeholder="Tap a network below or type it">
+<div class="chips">%CHIPS%</div>
+<label>WiFi password</label>
+<input id="p" type="password" autocomplete="off" placeholder="Leave empty for an open network">
+<label class="row"><input id="sh" type="checkbox"> Show password</label>
+<label>Server address <small>Where your Buddy website is hosted</small></label>
+<input id="u" type="text" autocapitalize="off" value="%URL%">
+<button class="go" id="go">Connect Buddy</button>
+<div id="m"></div>
+<script>
+function $(i){return document.getElementById(i)}
+function msg(t,c){var m=$('m');m.textContent=t;m.className=c||'i'}
+document.querySelectorAll('.c').forEach(function(b){b.onclick=function(){$('s').value=b.dataset.s;$('p').focus()}});
+$('sh').onchange=function(){$('p').type=this.checked?'text':'password'};
+function poll(n){
+  fetch('/status').then(function(r){return r.json()}).then(function(j){
+    if(j.st==2){msg('Connected! Buddy saved your WiFi and is restarting. Now open your Buddy website, tap Pair device and enter the code '+j.code+'.','o');return}
+    if(j.st==3){msg(j.err,'e');$('go').disabled=false;return}
+    msg('Buddy is connecting to your WiFi...');setTimeout(function(){poll(n+1)},1200)
+  }).catch(function(){
+    if(n>40){msg('Lost contact with Buddy. Look at its screen: it says "WiFi connected" when done. If not, scan the QR code again.','e');$('go').disabled=false;return}
+    msg('Buddy is connecting to your WiFi...');setTimeout(function(){poll(n+1)},1500)
+  })
+}
+$('go').onclick=function(){
+  var s=$('s').value.trim();if(!s){msg('Choose or type your WiFi name first.','e');return}
+  $('go').disabled=true;msg('Sending to Buddy...');
+  fetch('/connect',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:'s='+encodeURIComponent(s)+'&p='+encodeURIComponent($('p').value)+'&u='+encodeURIComponent($('u').value)})
+  .then(function(r){return r.json()}).then(function(j){
+    if(!j.ok){msg(j.err,'e');$('go').disabled=false;return}
+    setTimeout(function(){poll(0)},1500)
+  }).catch(function(){msg('Could not reach Buddy. Make sure your phone is still on the Buddy WiFi.','e');$('go').disabled=false})
+};
+</script></body></html>)HTML";
+
+static volatile int setupDiscReason = 0;
+
+static void setupScreenQR(const char* ap) {
+  char payload[64];
+  snprintf(payload, sizeof payload, "WIFI:S:%s;T:nopass;;", ap);
+  int n = bqEncode(payload);
+  display.clearDisplay(); display.setTextColor(WH); display.setTextSize(1);
+  if (!n) { centerText("QR too long", 28, 1); display.display(); return; }
+  int scale = ((n + 6) * 2 <= 64) ? 2 : 1;              // 3-module white border all round
+  int side = (n + 6) * scale, x0 = 1, y0 = (64 - side) / 2;
+  display.fillRect(x0, y0, side, side, WH);
+  for (int j = 0; j < n; j++) for (int i = 0; i < n; i++)
+    if (bqMod[j][i]) display.fillRect(x0 + (i + 3) * scale, y0 + (j + 3) * scale, scale, scale, BK);
+  int tx = side + 5;
+  display.setCursor(tx, 0);  display.print("Scan with");
+  display.setCursor(tx, 9);  display.print("camera to");
+  display.setCursor(tx, 18); display.print("join WiFi");
+  display.setCursor(tx, 32); display.print("Buddy-");
+  display.setCursor(tx, 41); display.print(CODE);
+  display.setCursor(tx, 56); display.print("Tap: help");
   display.display();
+}
+static void setupScreenHelp(const char* ap) {
+  display.clearDisplay(); display.setTextColor(WH);
+  centerText("No QR scan? Do this", 0, 1);
+  centerText("1. Join WiFi", 14, 1);
+  centerText(ap, 24, 1);
+  centerText("2. Open the page", 38, 1);
+  centerText("192.168.4.1", 48, 1);
+  display.display();
+}
+static String setupJsonEsc(const char* s) { String o; for (; *s; s++) { if (*s == '"' || *s == '\\') o += '\\'; o += *s; } return o; }
 
+void runQRSetup() {
+  // let go of the touch sensor first (it may still be held from power-on)
+  showMsg2("WiFi setup", "Starting...");
+  for (uint32_t t = millis(); digitalRead(TOUCH_PIN) == HIGH && millis() - t < 5000; ) delay(10);
+
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
+  WiFi.mode(WIFI_STA); WiFi.disconnect(); delay(150);
+  int found = WiFi.scanNetworks();
+  String chips; int shown = 0;
+  for (int i = 0; i < found && shown < 12; i++) {
+    String s = WiFi.SSID(i);
+    if (!s.length()) continue;
+    bool dup = false;
+    for (int k = 0; k < i; k++) if (WiFi.SSID(k) == s) { dup = true; break; }
+    if (dup) continue;
+    chips += "<button type=\"button\" class=\"c\" data-s=\"" + esc(s) + "\">" + esc(s) + "</button>";
+    shown++;
+  }
+  WiFi.scanDelete();
+  if (!shown) chips = "<small>No networks found. Type your WiFi name above.</small>";
+
+  String ap = String("Buddy-") + CODE;
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(ap.c_str(), nullptr, 1, 0, 4);          // open network, channel 1
+  delay(300);
+  IPAddress apIp = WiFi.softAPIP();
+  Serial.printf("Setup WiFi: %s  http://%s\n", ap.c_str(), apIp.toString().c_str());
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) setupDiscReason = info.wifi_sta_disconnected.reason;
+  });
+
+  DNSServer dns; dns.setErrorReplyCode(DNSReplyCode::NoError); dns.start(53, "*", apIp);   // captive portal: any name -> Buddy
   WebServer web(80);
-  bool saved = false;
+  int st = 0;                       // 0 idle, 1 connecting, 2 connected, 3 failed
+  String tSsid, tPass, tUrl, err;
+  uint32_t connStart = 0, okAt = 0, failAt = 0;
+
   web.on("/", HTTP_GET, [&]() {
-    String h = "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
-               "<body style='font:16px system-ui;max-width:420px;margin:20px auto;padding:0 14px'>"
-               "<h2>EyeBuddy setup</h2><p>Pairing code: <b>" + String(CODE) + "</b></p>"
-               "<form method=post action=/save>"
-               "<p>WiFi name (2.4 GHz)<br><input name=s list=n value=\"" + esc(wifiSsid) + "\" style='width:100%;padding:10px'></p>"
-               "<datalist id=n>" + opts + "</datalist>"
-               "<p>WiFi password<br><input name=p type=password style='width:100%;padding:10px'></p>"
-               "<p>Server address<br><input name=u value=\"" + esc(serverUrl) + "\" style='width:100%;padding:10px'></p>"
-               "<button style='padding:12px 20px'>Save and restart</button></form></body>";
+    String h = FPSTR(SETUP_HTML);
+    h.replace("%CODE%", CODE);
+    h.replace("%CHIPS%", chips);
+    h.replace("%URL%", esc(serverUrl.length() ? serverUrl : String(DEFAULT_SERVER)));
+    web.sendHeader("Cache-Control", "no-store");
     web.send(200, "text/html", h);
   });
-  web.on("/save", HTTP_POST, [&]() {
+  web.on("/status", HTTP_GET, [&]() {
+    String j = "{\"st\":" + String(st) + ",\"code\":\"" + CODE + "\",\"err\":\"" + setupJsonEsc(err.c_str()) + "\"}";
+    web.sendHeader("Cache-Control", "no-store");
+    web.send(200, "application/json", j);
+  });
+  web.on("/connect", HTTP_POST, [&]() {
     String s = web.arg("s"), p = web.arg("p"), u = web.arg("u");
-    u.trim(); s.trim();
+    s.trim(); u.trim();
+    if (st == 1) { web.send(200, "application/json", "{\"ok\":false,\"err\":\"Already connecting, please wait.\"}"); return; }
+    if (!s.length() || s.length() > 32) { web.send(200, "application/json", "{\"ok\":false,\"err\":\"WiFi name must be 1 to 32 characters.\"}"); return; }
+    if (p.length() && (p.length() < 8 || p.length() > 63)) { web.send(200, "application/json", "{\"ok\":false,\"err\":\"WiFi password must be 8 to 63 characters.\"}"); return; }
     while (u.endsWith("/")) u.remove(u.length() - 1);
-    if (!s.length()) { web.send(400, "text/plain", "WiFi name is required"); return; }
-    prefs.putUChar("modeV2", 2);
-    prefs.putString("ssid", s);
-    prefs.putString("pass", p);
-    if (u.length()) prefs.putString("srv", u);
-    web.send(200, "text/html", "<body style='font:18px system-ui;padding:20px'>Saved. Your EyeBuddy is restarting.</body>");
-    saved = true;
+    if (!u.length()) u = DEFAULT_SERVER;
+    if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
+    tSsid = s; tPass = p; tUrl = u; err = ""; setupDiscReason = 0;
+    web.send(200, "application/json", "{\"ok\":true}");
+    delay(100);
+    WiFi.disconnect(); delay(100);
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+    WiFi.setMinSecurity(tPass.length() ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN);
+#endif
+    WiFi.begin(tSsid.c_str(), tPass.length() ? tPass.c_str() : nullptr);
+    connStart = millis(); st = 1;
+  });
+  web.onNotFound([&]() {            // phones probe odd URLs to detect a captive portal; send them to the setup page
+    web.sendHeader("Location", String("http://") + apIp.toString() + "/", true);
+    web.send(302, "text/plain", "");
   });
   web.begin();
-  uint32_t holdAt=0;
-  while (!saved) { web.handleClient(); if(digitalRead(TOUCH_PIN)==HIGH){ if(!holdAt)holdAt=millis(); if(millis()-holdAt>3000){prefs.putUChar("modeV2",1); ESP.restart();} }else holdAt=0; delay(5); }
-  delay(800);
-  showMsg2("Saved!", "Restarting...");
-  delay(1200);
-  ESP.restart();
+
+  int lastKey = -1; bool help = false, down = false; uint32_t pressAt = 0;
+  while (true) {
+    dns.processNextRequest();
+    web.handleClient();
+
+    if (st == 1) {
+      if (WiFi.status() == WL_CONNECTED) {
+        prefs.putString("ssid", tSsid); prefs.putString("pass", tPass); prefs.putString("srv", tUrl);
+        prefs.putUChar("modeV2", 2);
+        st = 2; okAt = millis();
+      } else if (millis() - connStart > 20000UL) {
+        int r = setupDiscReason;
+        if (r == 201) err = "Buddy could not find that WiFi. Check the name, and use a 2.4 GHz network.";
+        else if (r == 15 || r == 2 || r == 202 || r == 204 || r == 205) err = "Connection refused. The WiFi password is probably wrong.";
+        else err = "Buddy could not connect. Check the name and password (2.4 GHz only) and try again.";
+        WiFi.disconnect(); st = 3; failAt = millis();
+      }
+    }
+    if (st == 2 && millis() - okAt > 8000UL) { delay(300); ESP.restart(); }
+    if (st == 3 && millis() - failAt > 5000UL) st = 0;           // back to the QR screen
+
+    // OLED (redraw only when something changed)
+    int key = (st == 1) ? 100 : (st == 2) ? 101 : (st == 3) ? 102 : (help ? 1 : (WiFi.softAPgetStationNum() > 0 ? 2 : 0));
+    if (key != lastKey) {
+      lastKey = key;
+      if (key == 0) setupScreenQR(ap.c_str());
+      else if (key == 1) setupScreenHelp(ap.c_str());
+      else if (key == 2) { display.clearDisplay(); display.setTextColor(WH); centerText("Phone joined!", 6, 1); centerText("Finish on your", 24, 1); centerText("phone's setup page", 34, 1); centerText("Tap: show QR", 54, 1); display.display(); }
+      else if (key == 100) showMsg2("Connecting WiFi", tSsid.c_str());
+      else if (key == 101) { display.clearDisplay(); display.setTextColor(WH); centerText("WiFi connected!", 8, 1); centerText("Pairing code", 28, 1); centerText(CODE, 40, 2); display.display(); }
+      else if (key == 102) showMsg2("WiFi failed", "Check password");
+    }
+
+    // touch: tap toggles help / QR, hold 3 s cancels setup
+    bool t = digitalRead(TOUCH_PIN) == HIGH;
+    if (t && !down) pressAt = millis();
+    if (!t && down && millis() - pressAt < 800 && st == 0) { help = !help; lastKey = -1; }
+    if (t && st != 2 && millis() - pressAt > 3000) {
+      prefs.putUChar("modeV2", wifiSsid.length() ? 2 : 1);
+      showMsg2("Setup cancelled", "Restarting...");
+      delay(900); ESP.restart();
+    }
+    down = t;
+    delay(2);
+  }
 }
 
 
@@ -1611,10 +1911,10 @@ void runBLE() {
         else if(op=="network") { int i=in["i"]|-1; out["status"]="network"; if(i>=0&&i<count&&i<30) out["ssid"]=WiFi.SSID(i); }
         else if(op=="connect"&&!connecting&&!done) {
           ssid=in["ssid"]|""; pass=in["pass"]|""; url=in["server"]|DEFAULT_SERVER;
-          if(!ssid.length()||ssid.length()>32||!url.startsWith("https://")) out["status"]="invalid";
-          else if(pass.length()<8||pass.length()>63) out["status"]="invalid_password";
+          if(!ssid.length()||ssid.length()>32||!(url.startsWith("https://")||url.startsWith("http://"))) out["status"]="invalid";
+          else if(pass.length()&&(pass.length()<8||pass.length()>63)) out["status"]="invalid_password";
           else if((int)(in["passBytes"]|-1)!=(int)pass.length()) out["status"]="password_length_mismatch";
-          else { failed=false; WiFi.scanDelete(); count=0; WiFi.disconnect(); delay(150); Serial.printf("BLE credentials received: SSID bytes=%u, password bytes=%u\n", (unsigned)ssid.length(), (unsigned)pass.length()); out["passBytes"]=pass.length(); WiFi.begin(ssid.c_str(),pass.c_str()); started=millis(); connecting=true; out["status"]="connecting"; showMsg2("Connecting WiFi",ssid.c_str()); }
+          else { failed=false; WiFi.scanDelete(); count=0; WiFi.disconnect(); delay(150); Serial.printf("BLE credentials received: SSID bytes=%u, password bytes=%u\n", (unsigned)ssid.length(), (unsigned)pass.length()); out["passBytes"]=pass.length(); WiFi.begin(ssid.c_str(),pass.length()?pass.c_str():nullptr); started=millis(); connecting=true; out["status"]="connecting"; showMsg2("Connecting WiFi",ssid.c_str()); }
         } else if(op=="status") { out["status"]=done?"connected":connecting?"connecting":failed?"failed":"ready"; out["code"]=CODE; out["wifiStatus"]=failed?failReason:(int)WiFi.status(); }
         else out["status"]="busy";
       }
@@ -1629,70 +1929,6 @@ void runBLE() {
     if(t&&millis()-touchAt>3000&&!done) { prefs.putUChar("modeV2",1); ESP.restart(); }
     delay(15);
   }
-}
-
-#if BUDDY_DPP
-struct DppMessage { int kind; char uri[512]; wifi_config_t config; };
-static QueueHandle_t dppQueue;
-static void dppCallback(esp_supp_dpp_event_t event, void* data) {
-  DppMessage m{};
-  if(event==ESP_SUPP_DPP_URI_READY && data) { m.kind=1; strlcpy(m.uri,(const char*)data,sizeof(m.uri)); }
-  else if(event==ESP_SUPP_DPP_CFG_RECVD && data) { m.kind=2; memcpy(&m.config,data,sizeof(m.config)); }
-  else if(event==ESP_SUPP_DPP_FAIL) m.kind=3;
-  else return;
-  xQueueSend(dppQueue,&m,0);
-}
-static bool drawDppQR(const char* uri) {
-  // ricmoo/QRCode library; versions 1–9 fit 64 pixels including quiet zone.
-  for(uint8_t v=1;v<=9;v++) {
-    QRCode qr; uint8_t* buf=(uint8_t*)malloc(qrcode_getBufferSize(v));
-    if(!buf) return false;
-    int result=qrcode_initText(&qr,buf,v,ECC_LOW,uri);
-    if(result==0) {
-      int scale=64/(qr.size+8), side=(qr.size+8)*scale;
-      int x=(128-side)/2,y=(64-side)/2;
-      display.clearDisplay(); display.fillRect(x,y,side,side,WH);
-      for(int j=0;j<qr.size;j++) for(int i=0;i<qr.size;i++) if(qrcode_getModule(&qr,i,j)) display.fillRect(x+(i+4)*scale,y+(j+4)*scale,scale,scale,BK);
-      display.display(); free(buf); return true;
-    }
-    free(buf);
-  }
-  return false;
-}
-#endif
-void runDPP() {
-#if BUDDY_DPP
-  WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(false); WiFi.disconnect();
-  dppQueue=xQueueCreate(4,sizeof(DppMessage));
-  bool initialized=dppQueue && esp_supp_dpp_init(dppCallback)==ESP_OK;
-  bool active=initialized && esp_supp_dpp_bootstrap_gen("1,6,11",DPP_BOOTSTRAP_QR_CODE,nullptr,nullptr)==ESP_OK;
-  uint32_t start=millis(), touchAt=0; bool connecting=false, held=false;
-  String ssid,pass;
-  while(active && millis()-start<180000UL) {
-    DppMessage m{};
-    if(xQueueReceive(dppQueue,&m,0)==pdTRUE) {
-      if(m.kind==1) { Serial.println(m.uri); if(!drawDppQR(m.uri) || esp_supp_dpp_start_listen()!=ESP_OK) break; }
-      else if(m.kind==2) {
-        char ss[33]={}; memcpy(ss,m.config.sta.ssid,32); ssid=ss;
-        char pw[65]={}; memcpy(pw,m.config.sta.password,64); pass=pw;
-        esp_supp_dpp_stop_listen(); esp_wifi_set_config(WIFI_IF_STA,&m.config); esp_wifi_connect(); connecting=true; showMsg2("Connecting WiFi",ssid.c_str());
-      } else if(m.kind==3 && !connecting) { if(esp_supp_dpp_start_listen()!=ESP_OK) break; }
-    }
-    if(connecting && WiFi.status()==WL_CONNECTED) {
-      prefs.putString("ssid",ssid); prefs.putString("pass",pass); prefs.putString("srv",DEFAULT_SERVER); prefs.putUChar("modeV2",2);
-      showMsg2("WiFi connected",CODE); delay(2500); ESP.restart();
-    }
-    bool t=digitalRead(TOUCH_PIN)==HIGH; if(t&&!held) touchAt=millis(); held=t;
-    if(t && millis()-touchAt>3000) break;
-    delay(20);
-  }
-  if(initialized) { esp_supp_dpp_stop_listen(); esp_supp_dpp_deinit(); }
-  showMsg2("QR setup ended","Bluetooth next");
-#else
-  Serial.println("DPP unavailable: enable SDK DPP support and install QRCode library");
-  showMsg2("QR unavailable","Bluetooth next");
-#endif
-  delay(2500); prefs.putUChar("modeV2",4); ESP.restart();
 }
 
 void settingsFrame() {
@@ -1729,11 +1965,17 @@ void setup() {
   serverUrl = prefs.getString("srv", DEFAULT_SERVER);
 
   uint8_t mode = prefs.getUChar("modeV2", 0);
+  if (digitalRead(TOUCH_PIN) == HIGH) {                       // touch held while powering on -> WiFi setup
+    showMsg2("Keep holding...", "for WiFi setup");
+    uint32_t t0 = millis();
+    while (digitalRead(TOUCH_PIN) == HIGH && millis() - t0 < 1500) delay(10);
+    if (millis() - t0 >= 1500) mode = 5;
+  }
   if (mode == 0) mode = chooseMode();
   if (mode == 3) mode = 4;
-  if (mode == 5) runDPP();
+  if (mode == 5) runQRSetup();
   if (mode == 4) runBLE();
-  if (mode == 2 && !wifiSsid.length()) runBLE();
+  if (mode == 2 && !wifiSsid.length()) runQRSetup();
   onlineMode = mode == 2;
   randomSeed(analogRead(0));
   if (onlineMode) {
