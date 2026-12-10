@@ -14,6 +14,15 @@
  */
 #include <Wire.h>
 #include <BLEDevice.h>
+#include <sdkconfig.h>
+#if defined(CONFIG_ESP_WIFI_DPP_SUPPORT) && CONFIG_ESP_WIFI_DPP_SUPPORT && __has_include(<esp_dpp.h>) && __has_include(<qrcode.h>)
+#define BUDDY_DPP 1
+#include <esp_dpp.h>
+#include <esp_wifi.h>
+#include <qrcode.h>
+#else
+#define BUDDY_DPP 0
+#endif
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <freertos/FreeRTOS.h>
@@ -30,7 +39,7 @@
 #include <Adafruit_SSD1306.h>
 
 // ======================= CONFIG =======================
-#define DEFAULT_SERVER "http://192.168.1.50:3000"   // your backend (can also be set in the setup page)
+#define DEFAULT_SERVER "https://desk-buddy-5iss.onrender.com"   // your backend (can also be set in the setup page)
 #define POLL_MS        8000UL                       // how often to ask the server for changes
 
 #define SCREEN_WIDTH 128
@@ -1568,7 +1577,7 @@ uint8_t chooseMode() {
   while(true) {
     bool t=digitalRead(TOUCH_PIN)==HIGH;
     if(t&&!down) at=millis();
-    if(!t&&down) { if(millis()-at>=LONG_MS) { if(pick==0) return 4; prefs.putUChar("modeV2",1); return 1; } pick=1-pick; }
+    if(!t&&down) { if(millis()-at>=LONG_MS) { if(pick==0) return 5; prefs.putUChar("modeV2",1); return 1; } pick=1-pick; }
     down=t;
     display.clearDisplay(); display.setTextColor(WH); centerText("WELCOME TO BUDDY",2,1);
     for(int i=0;i<2;i++){ if(i==pick) display.fillRect(0,16+i*15,128,14,WH); display.setTextColor(i==pick?BK:WH); centerText(i?"Offline":"Online",19+i*15,1); }
@@ -1621,17 +1630,82 @@ void runBLE() {
     delay(15);
   }
 }
+
+#if BUDDY_DPP
+struct DppMessage { int kind; char uri[512]; wifi_config_t config; };
+static QueueHandle_t dppQueue;
+static void dppCallback(esp_supp_dpp_event_t event, void* data) {
+  DppMessage m{};
+  if(event==ESP_SUPP_DPP_URI_READY && data) { m.kind=1; strlcpy(m.uri,(const char*)data,sizeof(m.uri)); }
+  else if(event==ESP_SUPP_DPP_CFG_RECVD && data) { m.kind=2; memcpy(&m.config,data,sizeof(m.config)); }
+  else if(event==ESP_SUPP_DPP_FAIL) m.kind=3;
+  else return;
+  xQueueSend(dppQueue,&m,0);
+}
+static bool drawDppQR(const char* uri) {
+  // ricmoo/QRCode library; versions 1–9 fit 64 pixels including quiet zone.
+  for(uint8_t v=1;v<=9;v++) {
+    QRCode qr; uint8_t* buf=(uint8_t*)malloc(qrcode_getBufferSize(v));
+    if(!buf) return false;
+    int result=qrcode_initText(&qr,buf,v,ECC_LOW,uri);
+    if(result==0) {
+      int scale=64/(qr.size+8), side=(qr.size+8)*scale;
+      int x=(128-side)/2,y=(64-side)/2;
+      display.clearDisplay(); display.fillRect(x,y,side,side,WH);
+      for(int j=0;j<qr.size;j++) for(int i=0;i<qr.size;i++) if(qrcode_getModule(&qr,i,j)) display.fillRect(x+(i+4)*scale,y+(j+4)*scale,scale,scale,BK);
+      display.display(); free(buf); return true;
+    }
+    free(buf);
+  }
+  return false;
+}
+#endif
+void runDPP() {
+#if BUDDY_DPP
+  WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(false); WiFi.disconnect();
+  dppQueue=xQueueCreate(4,sizeof(DppMessage));
+  bool initialized=dppQueue && esp_supp_dpp_init(dppCallback)==ESP_OK;
+  bool active=initialized && esp_supp_dpp_bootstrap_gen("1,6,11",DPP_BOOTSTRAP_QR_CODE,nullptr,nullptr)==ESP_OK;
+  uint32_t start=millis(), touchAt=0; bool connecting=false, held=false;
+  String ssid,pass;
+  while(active && millis()-start<180000UL) {
+    DppMessage m{};
+    if(xQueueReceive(dppQueue,&m,0)==pdTRUE) {
+      if(m.kind==1) { Serial.println(m.uri); if(!drawDppQR(m.uri) || esp_supp_dpp_start_listen()!=ESP_OK) break; }
+      else if(m.kind==2) {
+        char ss[33]={}; memcpy(ss,m.config.sta.ssid,32); ssid=ss;
+        char pw[65]={}; memcpy(pw,m.config.sta.password,64); pass=pw;
+        esp_supp_dpp_stop_listen(); esp_wifi_set_config(WIFI_IF_STA,&m.config); esp_wifi_connect(); connecting=true; showMsg2("Connecting WiFi",ssid.c_str());
+      } else if(m.kind==3 && !connecting) { if(esp_supp_dpp_start_listen()!=ESP_OK) break; }
+    }
+    if(connecting && WiFi.status()==WL_CONNECTED) {
+      prefs.putString("ssid",ssid); prefs.putString("pass",pass); prefs.putString("srv",DEFAULT_SERVER); prefs.putUChar("modeV2",2);
+      showMsg2("WiFi connected",CODE); delay(2500); ESP.restart();
+    }
+    bool t=digitalRead(TOUCH_PIN)==HIGH; if(t&&!held) touchAt=millis(); held=t;
+    if(t && millis()-touchAt>3000) break;
+    delay(20);
+  }
+  if(initialized) { esp_supp_dpp_stop_listen(); esp_supp_dpp_deinit(); }
+  showMsg2("QR setup ended","Bluetooth next");
+#else
+  Serial.println("DPP unavailable: enable SDK DPP support and install QRCode library");
+  showMsg2("QR unavailable","Bluetooth next");
+#endif
+  delay(2500); prefs.putUChar("modeV2",4); ESP.restart();
+}
+
 void settingsFrame() {
-  const char* opts[]={"Bluetooth setup","Offline mode","Reset network","Back"};
-  if(evTap) settingsSel=(settingsSel+1)%4;
+  const char* opts[]={"QR WiFi setup","Bluetooth setup","Offline mode","Reset network","Back"};
+  if(evTap) settingsSel=(settingsSel+1)%5;
   if(evLong) {
-    if(settingsSel==3) { changeState(S_MENU); return; }
-    if(settingsSel==2) { prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("srv"); prefs.putUChar("modeV2",0); }
-    else prefs.putUChar("modeV2",settingsSel==0?4:1);
+    if(settingsSel==4) { changeState(S_MENU); return; }
+    if(settingsSel==3) { prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("srv"); prefs.putUChar("modeV2",0); }
+    else prefs.putUChar("modeV2",settingsSel==0?5:settingsSel==1?4:1);
     ESP.restart();
   }
   display.setTextSize(1); centerText("SETTINGS",0,1);
-  for(int i=0;i<4;i++){ int y=12+i*10; if(i==settingsSel) display.fillRect(0,y,128,10,WH); display.setTextColor(i==settingsSel?BK:WH); display.setCursor(3,y+1); display.print(opts[i]); }
+  for(int i=0;i<5;i++){ int y=12+i*10; if(i==settingsSel) display.fillRect(0,y,128,10,WH); display.setTextColor(i==settingsSel?BK:WH); display.setCursor(3,y+1); display.print(opts[i]); }
   display.setTextColor(WH);
 }
 
@@ -1657,6 +1731,7 @@ void setup() {
   uint8_t mode = prefs.getUChar("modeV2", 0);
   if (mode == 0) mode = chooseMode();
   if (mode == 3) mode = 4;
+  if (mode == 5) runDPP();
   if (mode == 4) runBLE();
   if (mode == 2 && !wifiSsid.length()) runBLE();
   onlineMode = mode == 2;

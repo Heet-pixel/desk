@@ -1471,7 +1471,7 @@
       }
       const blePanel=document.createElement('div');
       blePanel.style.cssText='display:grid;gap:8px;margin:12px 0';
-      blePanel.innerHTML='<button class="big" id="bleStart">Set up with Bluetooth</button><select id="bleNetworks" hidden></select><input id="bleSSID" placeholder="WiFi name (2.4 GHz)" hidden><input id="blePass" type="password" placeholder="WiFi password" autocomplete="off" minlength="8" maxlength="63" required hidden><button class="big" id="bleConnect" hidden>Connect Buddy</button><p id="bleStatus" class="fine" role="status"></p>';
+      blePanel.innerHTML='<h3>QR Wi-Fi setup</h3><p class="fine">On Buddy select Online or Settings → QR WiFi setup. On your Android phone open Wi-Fi settings, select your connected network, tap Add device and scan the QR on Buddy. Once Wi-Fi connects, return here and enter the pairing code below. If QR setup is unavailable, use Bluetooth.</p><button class="big" id="bleStart">Set up with Bluetooth</button><select id="bleNetworks" hidden></select><input id="bleSSID" placeholder="WiFi name (2.4 GHz)" hidden><input id="blePass" type="password" placeholder="WiFi password" autocomplete="off" minlength="8" maxlength="63" required hidden><button class="big" id="bleConnect" hidden>Connect Buddy</button><p id="bleStatus" class="fine" role="status"></p>';
       document.querySelector('#s1').before(blePanel);
       const bsText=t=>document.querySelector('#bleStatus').textContent=t;
       const bssid=document.querySelector('#bleSSID'), bp=document.querySelector('#blePass'), bn=document.querySelector('#bleNetworks'), bc=document.querySelector('#bleConnect');
