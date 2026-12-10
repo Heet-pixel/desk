@@ -1588,8 +1588,9 @@ void runBLE() {
   replyChar->setValue("{}"); svc->start();
   BLEAdvertising* ad=BLEDevice::getAdvertising(); ad->addServiceUUID(BUDDY_SERVICE); ad->setScanResponse(true); ad->start();
   showMsg2("Bluetooth setup",name.c_str());
-  int count=0; bool connecting=false, done=false; uint32_t started=0, doneAt=0, touchAt=0; bool held=false;
+  int count=0; int failReason=0; bool failed=false; bool connecting=false, done=false; uint32_t started=0, doneAt=0, touchAt=0; bool held=false;
   String ssid,pass,url;
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) { if(event==ARDUINO_EVENT_WIFI_STA_DISCONNECTED) { Serial.printf("WiFi disconnect reason: %u\n", info.wifi_sta_disconnected.reason); } });
   while(true) {
     BleCommand m;
     if(xQueueReceive(commands,&m,0)==pdTRUE) {
@@ -1601,9 +1602,11 @@ void runBLE() {
         else if(op=="network") { int i=in["i"]|-1; out["status"]="network"; if(i>=0&&i<count&&i<30) out["ssid"]=WiFi.SSID(i); }
         else if(op=="connect"&&!connecting&&!done) {
           ssid=in["ssid"]|""; pass=in["pass"]|""; url=in["server"]|DEFAULT_SERVER;
-          if(!ssid.length()||ssid.length()>32||pass.length()>64||!url.startsWith("https://")) out["status"]="invalid";
-          else { WiFi.scanDelete(); count=0; WiFi.begin(ssid.c_str(),pass.c_str()); started=millis(); connecting=true; out["status"]="connecting"; showMsg2("Connecting WiFi",ssid.c_str()); }
-        } else if(op=="status") { out["status"]=done?"connected":connecting?"connecting":"ready"; out["code"]=CODE; }
+          if(!ssid.length()||ssid.length()>32||!url.startsWith("https://")) out["status"]="invalid";
+          else if(pass.length()<8||pass.length()>63) out["status"]="invalid_password";
+          else if((int)(in["passBytes"]|-1)!=(int)pass.length()) out["status"]="password_length_mismatch";
+          else { failed=false; WiFi.scanDelete(); count=0; WiFi.disconnect(); delay(150); Serial.printf("BLE credentials received: SSID bytes=%u, password bytes=%u\n", (unsigned)ssid.length(), (unsigned)pass.length()); out["passBytes"]=pass.length(); WiFi.begin(ssid.c_str(),pass.c_str()); started=millis(); connecting=true; out["status"]="connecting"; showMsg2("Connecting WiFi",ssid.c_str()); }
+        } else if(op=="status") { out["status"]=done?"connected":connecting?"connecting":failed?"failed":"ready"; out["code"]=CODE; out["wifiStatus"]=failed?failReason:(int)WiFi.status(); }
         else out["status"]="busy";
       }
       bleReply(out);
@@ -1611,7 +1614,7 @@ void runBLE() {
     if(connecting&&WiFi.status()==WL_CONNECTED) {
       connecting=false; done=true; doneAt=millis(); prefs.putString("ssid",ssid); prefs.putString("pass",pass); prefs.putString("srv",url); prefs.putUChar("modeV2",2);
       showMsg2("WiFi connected",CODE);
-    } else if(connecting&&millis()-started>25000) { connecting=false; WiFi.disconnect(); showMsg2("WiFi failed","Retry on phone"); }
+    } else if(connecting&&millis()-started>45000) { connecting=false; failed=true; failReason=(int)WiFi.status(); Serial.printf("WiFi timeout, status=%d\n",failReason); WiFi.disconnect(); showMsg2("WiFi failed","Retry on phone"); }
     if(done&&millis()-doneAt>12000) ESP.restart();
     bool t=digitalRead(TOUCH_PIN)==HIGH; if(t&&!held) touchAt=millis(); held=t;
     if(t&&millis()-touchAt>3000&&!done) { prefs.putUChar("modeV2",1); ESP.restart(); }
@@ -1619,21 +1622,22 @@ void runBLE() {
   }
 }
 void settingsFrame() {
-  const char* opts[]={"Bluetooth setup","Offline mode","WiFi portal","Reset network","Back"};
-  if(evTap) settingsSel=(settingsSel+1)%5;
+  const char* opts[]={"Bluetooth setup","Offline mode","Reset network","Back"};
+  if(evTap) settingsSel=(settingsSel+1)%4;
   if(evLong) {
-    if(settingsSel==4) { changeState(S_MENU); return; }
-    if(settingsSel==3) { prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("srv"); prefs.putUChar("modeV2",0); }
-    else prefs.putUChar("modeV2",settingsSel==0?4:settingsSel==1?1:3);
+    if(settingsSel==3) { changeState(S_MENU); return; }
+    if(settingsSel==2) { prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("srv"); prefs.putUChar("modeV2",0); }
+    else prefs.putUChar("modeV2",settingsSel==0?4:1);
     ESP.restart();
   }
   display.setTextSize(1); centerText("SETTINGS",0,1);
-  for(int i=0;i<5;i++){ int y=12+i*10; if(i==settingsSel) display.fillRect(0,y,128,10,WH); display.setTextColor(i==settingsSel?BK:WH); display.setCursor(3,y+1); display.print(opts[i]); }
+  for(int i=0;i<4;i++){ int y=12+i*10; if(i==settingsSel) display.fillRect(0,y,128,10,WH); display.setTextColor(i==settingsSel?BK:WH); display.setCursor(3,y+1); display.print(opts[i]); }
   display.setTextColor(WH);
 }
 
 // ======================= SETUP / LOOP =======================
 void setup() {
+  Serial.begin(115200);
   pinMode(TOUCH_PIN, INPUT);
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(400000);
@@ -1652,7 +1656,7 @@ void setup() {
 
   uint8_t mode = prefs.getUChar("modeV2", 0);
   if (mode == 0) mode = chooseMode();
-  if (mode == 3) runPortal();
+  if (mode == 3) mode = 4;
   if (mode == 4) runBLE();
   if (mode == 2 && !wifiSsid.length()) runBLE();
   onlineMode = mode == 2;

@@ -1471,14 +1471,14 @@
       }
       const blePanel=document.createElement('div');
       blePanel.style.cssText='display:grid;gap:8px;margin:12px 0';
-      blePanel.innerHTML='<button class="big" id="bleStart">Set up with Bluetooth</button><select id="bleNetworks" hidden></select><input id="bleSSID" placeholder="WiFi name (2.4 GHz)" hidden><input id="blePass" type="password" placeholder="WiFi password" autocomplete="off" hidden><button class="big" id="bleConnect" hidden>Connect Buddy</button><p id="bleStatus" class="fine" role="status"></p>';
+      blePanel.innerHTML='<button class="big" id="bleStart">Set up with Bluetooth</button><select id="bleNetworks" hidden></select><input id="bleSSID" placeholder="WiFi name (2.4 GHz)" hidden><input id="blePass" type="password" placeholder="WiFi password" autocomplete="off" minlength="8" maxlength="63" required hidden><button class="big" id="bleConnect" hidden>Connect Buddy</button><p id="bleStatus" class="fine" role="status"></p>';
       document.querySelector('#s1').before(blePanel);
       const bsText=t=>document.querySelector('#bleStatus').textContent=t;
       const bssid=document.querySelector('#bleSSID'), bp=document.querySelector('#blePass'), bn=document.querySelector('#bleNetworks'), bc=document.querySelector('#bleConnect');
       bn.onchange=()=>{bssid.value=bn.value;};
       document.querySelector('#bleStart').onclick=async()=>{
         try {
-          if(!navigator.bluetooth) throw Error('Bluetooth unavailable. Use Android Chrome or the Buddy WiFi portal.');
+          if(!navigator.bluetooth) throw Error('Bluetooth unavailable. Use Android Chrome with Bluetooth enabled.');
           buddyDevice=await navigator.bluetooth.requestDevice({filters:[{services:[bleUUID]}]});
           const g=await buddyDevice.gatt.connect(), svc=await g.getPrimaryService(bleUUID);
           buddyRx=await svc.getCharacteristic('e6b10002-7a21-4d55-9b30-123456789abc');
@@ -1495,13 +1495,18 @@
         bc.disabled=true;
         try {
           if(!bssid.value)throw Error('Enter WiFi name.');
-          let r=await buddyCommand({op:'connect',ssid:bssid.value,pass:bp.value,server:location.origin}); bp.value='';
+          if(!bp.value)throw Error('Enter WiFi password.');
+          const passBytes=new TextEncoder().encode(bp.value).length;
+          if(passBytes<8||passBytes>63)throw Error('WiFi password must be 8–63 bytes.');
+          let r=await buddyCommand({op:'connect',ssid:bssid.value,pass:bp.value,passBytes,server:location.origin},700);
+          if(r.status==='connecting' && r.passBytes!==passBytes)throw Error('Password transfer could not be verified. Retry.');
           if(r.status!=='connecting')throw Error('Device rejected settings: '+r.status);
-          bsText('Connecting to WiFi...');
-          for(let i=0;i<30;i++){
+          bsText('Password length confirmed by Buddy. Connecting to WiFi...');
+          for(let i=0;i<55;i++){
             await waitBle(1000); r=await buddyCommand({op:'status'});
-            if(r.status==='connected'){bsText('WiFi connected. Pairing '+r.code+'; wait for cloud status.');pairWith(r.code);buddyDevice.gatt.disconnect();return;}
-            if(r.status==='ready')throw Error('WiFi connection failed. Check password and retry.');
+            if(r.status==='connected'){bp.value='';bsText('WiFi connected. Pairing '+r.code+'; wait for cloud status.');pairWith(r.code);buddyDevice.gatt.disconnect();return;}
+            if(r.status==='failed')throw Error('WiFi failed (status '+r.wifiStatus+'). Check 2.4 GHz network and Serial Monitor disconnect reason.');
+            if(r.status==='ready')throw Error('Connection not started. Retry.');
           }
           throw Error('Connection timed out. Retry.');
         }catch(e){bsText(e.message||String(e));}finally{bc.disabled=false;}
