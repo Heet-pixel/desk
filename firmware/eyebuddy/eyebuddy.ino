@@ -10,7 +10,7 @@
  *      Join it with your phone, open http://192.168.4.1, enter WiFi + server address.
  *   To change WiFi later: hold the touch sensor while plugging the device in.
  *
- * Touch:  tap = next action from your list | 3+ quick taps = angry | hold = sad
+ * Touch:  tap = next action from your list | 3+ quick taps = angry | hold = games menu
  */
 #include <Wire.h>
 #include <WiFi.h>
@@ -35,7 +35,10 @@
 #define SCL_PIN 9
 #define TOUCH_PIN 4
 
-#define HOLD_MS    900     // hold this long = sad
+#define LONG_MS 600
+#define VLONG_MS 2000
+#define MENU_TIMEOUT 30000
+#define FRAME_MS 33
 #define TAP_GAP_MS 350     // pause after last tap before counting taps
 #define SCREEN_MS  10000   // time / weather / countdown stay this long
 // ======================================================
@@ -69,6 +72,7 @@ struct Cfg {
   uint8_t nMsgs = 0; char msgs[MAX_MSGS][MSG_LEN];
   uint8_t nTaps = 2; uint8_t taps[MAX_TAPS] = { A_HAPPY, A_SAD };
   bool hasImg = false;
+  uint8_t home = 1;
 };
 Cfg cfg;
 bool cfgLoaded = false;
@@ -171,6 +175,8 @@ void parseCfg(JsonVariantConst s) {
   int ev = atoi(s["every"] | "60");
   c.every = ev > 0 ? ev : 60;
   c.hasImg = s["hasImg"] | false;
+  const char* hm = s["home"] | "photo";
+  c.home = !strcmp(hm,"eyes") ? 0 : (!strcmp(hm,"message") ? 2 : 1);
   c.nMsgs = 0;
   for (JsonVariantConst v : s["msgs"].as<JsonArrayConst>()) {
     if (c.nMsgs >= MAX_MSGS) break;
@@ -254,9 +260,12 @@ void netTask(void*) {
 void applyNet() {
   if (nd.cfgReady) {
     cfg = nd.cfg;
+    prefs.putUChar("home", cfg.home);
+    if (!cfg.hasImg) { imgLoaded = false; prefs.remove("photo"); }
+    if (cfg.home == 2) prefs.putString("homeMsg", cfg.msg);
     if (!cfgLoaded) { cfgLoaded = true; startupName = true; lastMsg = lastName = millis(); }
   }
-  if (nd.imgReady) { memcpy(imgBuf, nd.img, 1024); imgLoaded = true; }
+  if (nd.imgReady) { memcpy(imgBuf, nd.img, 1024); imgLoaded = true; prefs.putBytes("photo", imgBuf, 1024); }
   wx.valid = nd.wValid;
   if (wx.valid) { wx.t = nd.wt; wx.h = nd.wh; wx.w = nd.ww; wx.icon = nd.wi; setStr(wx.desc, sizeof wx.desc, nd.wd); }
   cdValid = nd.cdValid; cdDays = nd.cdDays;
@@ -526,9 +535,10 @@ void drawTextScr(const char* s) {
   for (int i = 0; i < n; i++) centerText(lines[i], y0 + i * lh, sz);
 }
 
+extern const uint8_t photoBitmap[] PROGMEM;
 void drawPicScr() {
-  if (cfg.hasImg && imgLoaded) display.drawBitmap(0, 0, imgBuf, 128, 64, WH, BK);
-  else centerText("No picture yet", 28, 1);
+  if (imgLoaded) display.drawBitmap(0, 0, imgBuf, 128, 64, WH, BK);
+  else display.drawBitmap(0, 0, photoBitmap, 128, 64, WH, BK);
 }
 
 void drawCodeScr() {
@@ -542,7 +552,13 @@ void renderFrame() {
   T = (millis() % 3600000UL) / 1000.0f;
   display.clearDisplay();
   display.setTextColor(WH);
-  if (!ov.on || ov.screen == SC_NONE) { drawEyesScene(); return; }
+  if (!ov.on) {
+    if (cfg.home == 1) { if (imgLoaded) display.drawBitmap(0,0,imgBuf,128,64,WH); else display.drawBitmap(0,0,photoBitmap,128,64,WH); }
+    else if (cfg.home == 2) drawTextScr(cfg.msg[0] ? cfg.msg : "Hello!");
+    else drawEyesScene();
+    return;
+  }
+  if (ov.screen == SC_NONE) { drawEyesScene(); return; }
   switch (ov.screen) {
     case SC_TIME: drawTimeScr(); break;
     case SC_WX:   drawWeatherScr(); break;
@@ -647,26 +663,790 @@ void nextAction() {
   }
 }
 
-bool tDown = false, holdFired = false;
-uint32_t downSince = 0, lastEdge = 0, lastTapEnd = 0;
-int tapCount = 0;
+/* GAME ENGINE */
+enum { S_HOME, S_MENU, S_DINO, S_FLAPPY, S_SHOOTER, S_CAR, S_BALL, S_PONG, S_STOPWATCH, S_TIMER };
+int state = S_HOME;
 
-void pollTouch() {
-  uint32_t now = millis();
-  bool t = digitalRead(TOUCH_PIN) == HIGH;
-  if (t != tDown && now - lastEdge > 30) {
-    lastEdge = now; tDown = t;
-    if (t) { downSince = now; holdFired = false; }
-    else if (!holdFired) { tapCount++; lastTapEnd = now; }
+// ---------------------------------------------------------------
+// Touch handling  (tap / long / very long)
+// ---------------------------------------------------------------
+bool tDown = false, swallow = false, longFlag = false, vlongFlag = false;
+uint32_t tStart = 0;
+bool evPress = false, evTap = false, evLong = false, evVLong = false;
+
+void clearEvents() { evPress = evTap = evLong = evVLong = false; }
+
+void updateTouch() {
+  bool rPress = false, rRelease = false, rTap = false, rLong = false, rVLong = false;
+  bool nowDown = (digitalRead(TOUCH_PIN) == HIGH);
+  uint32_t t = millis();
+  static bool raw = false; static uint32_t edge = 0;
+  if (nowDown != raw) { raw = nowDown; edge = t; }
+  if (t - edge < 25) nowDown = tDown;
+
+  if (nowDown && !tDown) {
+    tDown = true; tStart = t; longFlag = false; vlongFlag = false; rPress = true;
+  } else if (!nowDown && tDown) {
+    tDown = false; rRelease = true;
+    if (!longFlag) rTap = true;
   }
-  if (tDown && !holdFired && now - downSince >= HOLD_MS) {
-    holdFired = true; tapCount = 0;
-    if (ov.on && ov.screen != SC_NONE) endOverlay();
-    else if (cfg.sad) runAction(A_SAD);
-  } else if (!tDown && tapCount > 0 && now - lastTapEnd >= TAP_GAP_MS) {
+  if (tDown) {
+    uint32_t h = t - tStart;
+    if (!longFlag && h >= LONG_MS)   { longFlag = true;  rLong = true; }
+    if (!vlongFlag && h >= VLONG_MS) { vlongFlag = true; rVLong = true; }
+  }
+
+  // after a screen change, ignore the finger until it is released
+  if (swallow) {
+    if (rRelease) swallow = false;
+    return;
+  }
+  evPress |= rPress; evTap |= rTap; evLong |= rLong; evVLong |= rVLong;
+}
+
+// ---------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------
+float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+void printCentered(const char* s, int y, int size) {
+  display.setTextSize(size);
+  int w = strlen(s) * 6 * size;
+  display.setCursor((SCREEN_WIDTH - w) / 2, y);
+  display.print(s);
+}
+
+// shared game variables
+int score = 0;
+bool over = false;
+uint32_t overAt = 0, readyUntil = 0;
+int best[6] = {0, 0, 0, 0, 0, 0};
+
+void endGame() {
+  if (over) return;
+  over = true; overAt = millis();
+  int g = state - S_DINO;
+  if (g >= 0 && g < 6 && score > best[g]) best[g] = score;
+}
+
+void hudScore() {
+  char b[16];
+  snprintf(b, sizeof b, "Score %d", score);
+  int w = strlen(b) * 6;
+  display.fillRect(128 - w - 3, 0, w + 3, 9, BLACK);
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+  display.setCursor(128 - w, 0);
+  display.print(b);
+}
+
+const char* gameNames[] = {"DINO RUN", "FLAPPY BIRD", "SPACE SHOOTER", "CAR RACING", "JUMPING BALL", "PING PONG"};
+const char* gameHints[] = {"Tap = Jump", "Tap = Flap", "Tap = Fire", "Hold=Right Free=Left", "Tap = Turn around", "Hold=Up Release=Down"};
+
+void drawReady(int g) {
+  printCentered(gameNames[g], 8, 1);
+  printCentered("GET READY", 24, 2);
+  printCentered(gameHints[g], 50, 1);
+}
+
+void drawGameOver(int g) {
+  char b[24];
+  printCentered("GAME OVER", 4, 2);
+  snprintf(b, sizeof b, "Score: %d", score);
+  printCentered(b, 28, 2);
+  snprintf(b, sizeof b, "Best: %d", best[g]);
+  printCentered(b, 52, 1);
+}
+
+// ---------------------------------------------------------------
+// PHOTO
+// ---------------------------------------------------------------
+
+void changeState(int s);
+int sel = 0, menuTop = 0;
+
+extern const uint8_t photoBitmap[] PROGMEM = {
+  0xFB, 0xFF, 0xE0, 0x00, 0x07, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+  0xFB, 0xFF, 0xE0, 0x00, 0x01, 0xFD, 0xDD, 0xDD, 0xEE, 0xDD, 0xDD, 0xFB, 0xBD, 0xB6, 0xDB, 0x55,
+  0xDF, 0xFF, 0xC1, 0x00, 0x00, 0xDF, 0xF7, 0xF7, 0xBF, 0xF7, 0xF7, 0xAF, 0xF7, 0xFF, 0xFD, 0xFF,
+  0xFF, 0xEF, 0x80, 0x00, 0x00, 0x76, 0xDF, 0x7F, 0xF6, 0xDE, 0xDF, 0xFE, 0xDE, 0xDB, 0x57, 0xBB,
+  0xFF, 0xFF, 0x80, 0x08, 0x00, 0x3F, 0xFD, 0xDB, 0x7F, 0xFF, 0xFD, 0xBF, 0xFF, 0xFF, 0xFE, 0xEE,
+  0xFF, 0x7F, 0x80, 0x2A, 0xA0, 0x7E, 0xF7, 0xFF, 0xDB, 0x6B, 0x6F, 0xF6, 0xEB, 0x6D, 0xBB, 0xFF,
+  0xFB, 0xFF, 0x80, 0x2A, 0x94, 0xF7, 0xBF, 0x6D, 0xFF, 0xFF, 0xFD, 0xDF, 0xBF, 0xFF, 0xEF, 0x5B,
+  0xFF, 0xFF, 0x80, 0xB6, 0xA4, 0xFF, 0xF7, 0xFF, 0xF5, 0x6D, 0xB7, 0x7B, 0xFF, 0xDA, 0xFD, 0xFD,
+  0xBF, 0xFF, 0xC0, 0xDA, 0xA8, 0x7B, 0x7D, 0xBC, 0x1F, 0xFF, 0xFF, 0xFE, 0xFE, 0xFF, 0xB7, 0xD7,
+  0xFF, 0xFF, 0x81, 0xED, 0x52, 0xEF, 0xDF, 0xF0, 0x07, 0xB6, 0xDD, 0xDB, 0xF0, 0x1E, 0xFE, 0xFE,
+  0xFF, 0xBF, 0xC4, 0x3D, 0xD4, 0xFE, 0xF6, 0xE0, 0x01, 0xFF, 0xF7, 0xFF, 0xA0, 0x03, 0xDB, 0xB7,
+  0xFF, 0xFF, 0xC9, 0x06, 0x80, 0x7B, 0xFF, 0xC0, 0x20, 0xED, 0xDF, 0x6D, 0xE0, 0x01, 0xFE, 0xFD,
+  0xFF, 0xFF, 0xC6, 0xC0, 0x40, 0xEF, 0xBB, 0x87, 0xD0, 0xFF, 0x7D, 0xFF, 0xC0, 0x00, 0xD7, 0xD7,
+  0x7F, 0xFF, 0xE4, 0x0A, 0x16, 0xFF, 0xEF, 0x15, 0x6C, 0x6D, 0xF7, 0xB7, 0x80, 0x00, 0xFD, 0xFD,
+  0xFB, 0xFF, 0xD7, 0xAF, 0x00, 0x6D, 0xFF, 0x1F, 0xB4, 0x7F, 0xDE, 0xFD, 0x00, 0x00, 0x77, 0x5F,
+  0xEF, 0xBF, 0xC5, 0xB2, 0x52, 0xFF, 0x7A, 0x2B, 0xEA, 0x5B, 0x7F, 0xDF, 0x00, 0x00, 0x7F, 0xF5,
+  0xFE, 0xFE, 0xF7, 0xEF, 0x6C, 0xED, 0xEE, 0x36, 0xB5, 0x3F, 0xF5, 0xF7, 0x1C, 0x10, 0x2A, 0xDF,
+  0xB7, 0xF6, 0xD3, 0x9E, 0x38, 0xFF, 0xFB, 0x1F, 0xBE, 0x36, 0xDF, 0x5E, 0x17, 0xD4, 0x3F, 0xF6,
+  0x91, 0x5B, 0xE5, 0x73, 0x5C, 0xD6, 0xDE, 0x2F, 0xB8, 0xBF, 0xFB, 0xF6, 0x2E, 0xD4, 0x3B, 0x5F,
+  0xF6, 0xFD, 0xFB, 0x70, 0x48, 0xFF, 0xFA, 0x71, 0xA1, 0x3B, 0x6E, 0xBA, 0x61, 0xAA, 0x7F, 0xF5,
+  0xBD, 0x7B, 0xFA, 0x02, 0x09, 0xDB, 0x6F, 0x54, 0x64, 0x9F, 0xFB, 0xD6, 0x14, 0xB4, 0x6A, 0xBF,
+  0xBB, 0xFD, 0xF9, 0x1D, 0x05, 0xFF, 0xFB, 0x6A, 0x88, 0x16, 0xAE, 0xB9, 0x4E, 0x40, 0x7F, 0xEA,
+  0x7E, 0xAF, 0xFD, 0xEF, 0xAB, 0x6D, 0xAE, 0x01, 0x09, 0xAF, 0xFB, 0xD6, 0x73, 0x38, 0xED, 0x7F,
+  0x9D, 0x5D, 0xD4, 0xB6, 0xB3, 0xFF, 0x7A, 0x5A, 0xAE, 0xBB, 0x6D, 0x6D, 0x4C, 0xB4, 0xFB, 0xD5,
+  0xEF, 0x7F, 0x68, 0xD9, 0x47, 0x6B, 0xEF, 0x6F, 0x67, 0x6F, 0xDE, 0xB5, 0x75, 0x92, 0xDF, 0x7F,
+  0xB7, 0xFD, 0xCE, 0x75, 0x27, 0xFE, 0xFD, 0xBE, 0xFA, 0xBF, 0x75, 0xD6, 0xBB, 0xAA, 0xED, 0xD5,
+  0xDB, 0x57, 0x2A, 0x3F, 0xC1, 0xDF, 0xDC, 0x75, 0x57, 0x81, 0xFB, 0x6A, 0xAC, 0xA8, 0xFB, 0xFF,
+  0xAF, 0xF8, 0x4D, 0x9D, 0x04, 0x7F, 0x80, 0x3F, 0xFA, 0xC0, 0x36, 0xB6, 0xD5, 0x3B, 0xAE, 0xAB,
+  0xF9, 0xE9, 0x4A, 0x81, 0x12, 0x38, 0x00, 0x2A, 0xD3, 0x80, 0x1F, 0xDA, 0x67, 0x4B, 0xFB, 0xFD,
+  0x7F, 0x4B, 0xAD, 0x60, 0x24, 0x90, 0x00, 0x1D, 0x55, 0x02, 0x06, 0x57, 0x5F, 0x11, 0xAF, 0x57,
+  0x3B, 0xD8, 0xB4, 0xA8, 0x04, 0x44, 0x10, 0x1F, 0xAF, 0x08, 0x03, 0xF8, 0x72, 0xAC, 0xFB, 0xFB,
+  0x0A, 0x2B, 0x9C, 0xAA, 0xAB, 0xDA, 0x01, 0x07, 0xF4, 0x00, 0x20, 0x01, 0x1D, 0x45, 0x3D, 0x5D,
+  0x2B, 0x64, 0x24, 0x52, 0x44, 0x53, 0x80, 0x02, 0xFD, 0x20, 0x80, 0x05, 0x9F, 0x64, 0xB7, 0xEF,
+  0x16, 0xC9, 0xB6, 0x08, 0x8A, 0x4A, 0x40, 0x83, 0x6A, 0x00, 0x00, 0x7A, 0x8A, 0x30, 0xBA, 0xB5,
+  0x17, 0x2E, 0x94, 0x42, 0x11, 0x90, 0xA2, 0x11, 0x16, 0x04, 0x00, 0xC9, 0x61, 0x76, 0x5F, 0xFF,
+  0x0A, 0x64, 0x0E, 0x91, 0x34, 0x5B, 0x40, 0x01, 0x54, 0x40, 0x83, 0xED, 0xAA, 0x36, 0x2A, 0xAA,
+  0x09, 0xA5, 0xE9, 0x4A, 0x75, 0x8A, 0xB0, 0x00, 0xD4, 0x02, 0x07, 0xE4, 0xA4, 0x7E, 0x5F, 0xFF,
+  0x0D, 0x1D, 0x08, 0x2D, 0xC1, 0x72, 0x51, 0x04, 0xEC, 0x10, 0x0F, 0xF6, 0x51, 0x3C, 0x7A, 0xAB,
+  0x0A, 0xC4, 0x6B, 0x2A, 0xCC, 0x1A, 0x40, 0x20, 0x38, 0x40, 0x3F, 0xF7, 0x05, 0x7E, 0xBF, 0xFD,
+  0x0B, 0x49, 0xC9, 0xC7, 0xAB, 0xC3, 0xD0, 0x80, 0x38, 0x04, 0x3F, 0xF9, 0xEA, 0xFD, 0xF5, 0x57,
+  0x0D, 0x1D, 0x09, 0x23, 0x00, 0xB8, 0x52, 0x05, 0x11, 0x10, 0x7E, 0xFE, 0xB8, 0xFF, 0xFF, 0xFD,
+  0x2A, 0x60, 0x2F, 0x64, 0x5C, 0x97, 0x20, 0x10, 0x00, 0x41, 0x7F, 0xFF, 0x4B, 0xFE, 0xDD, 0x57,
+  0x91, 0x25, 0x49, 0x34, 0xCB, 0x93, 0x98, 0x40, 0x84, 0x04, 0x77, 0xFF, 0xD7, 0xFB, 0xEE, 0xFD,
+  0x5B, 0x6D, 0x09, 0x20, 0x42, 0x34, 0x60, 0x0A, 0x21, 0x40, 0x7F, 0xFF, 0xFF, 0xFF, 0x7E, 0x6F,
+  0x0C, 0x21, 0x2B, 0x66, 0xBC, 0x96, 0x09, 0x00, 0x12, 0x12, 0x7F, 0xFF, 0xFF, 0xFF, 0xAE, 0x7B,
+  0x33, 0x45, 0x01, 0x04, 0x82, 0x61, 0x30, 0x29, 0x40, 0x40, 0x6F, 0x7F, 0xFF, 0xF6, 0xFA, 0x3D,
+  0x08, 0x24, 0x9D, 0x64, 0xB9, 0x0B, 0xA0, 0x80, 0x09, 0x08, 0x7D, 0xFF, 0xFF, 0xDE, 0x6E, 0x37,
+  0x86, 0x26, 0x29, 0x0D, 0x16, 0x60, 0x10, 0x0A, 0x90, 0x22, 0xFF, 0xFF, 0xFE, 0xBD, 0x6E, 0x9D,
+  0x5B, 0xA0, 0x08, 0x48, 0x92, 0x55, 0xA2, 0x40, 0x01, 0x00, 0x7F, 0xFF, 0xF4, 0xAD, 0x3E, 0x3F,
+  0x4A, 0x44, 0x59, 0x4D, 0xB4, 0x45, 0x20, 0x12, 0x48, 0x48, 0x7B, 0xFF, 0xC5, 0xBA, 0xA8, 0x95,
+  0x4E, 0x89, 0x01, 0x08, 0x08, 0xA0, 0x51, 0x40, 0x24, 0x82, 0xFD, 0xFC, 0xAF, 0x69, 0x59, 0x1B,
+  0x3A, 0x60, 0x5B, 0x09, 0xAC, 0x06, 0x20, 0x15, 0x00, 0x20, 0x5E, 0xED, 0x54, 0x7A, 0xEC, 0xDD,
+  0x82, 0x48, 0x00, 0x28, 0xAB, 0x11, 0x62, 0x80, 0x52, 0x08, 0xFD, 0xFD, 0xF4, 0x55, 0x34, 0x16,
+  0x59, 0x44, 0x92, 0x49, 0x20, 0x89, 0x40, 0x25, 0x08, 0xA0, 0xDD, 0xBD, 0xE3, 0x75, 0xDC, 0xDB,
+  0x1E, 0x54, 0xC8, 0x09, 0x38, 0x29, 0x52, 0x00, 0x20, 0x01, 0x6E, 0xFB, 0x0A, 0xEE, 0xAE, 0x16,
+  0xA3, 0x48, 0x11, 0x49, 0x41, 0x03, 0x40, 0x90, 0x00, 0x09, 0xFB, 0xFA, 0x0F, 0x40, 0xAA, 0x6D,
+  0x10, 0x68, 0x48, 0x29, 0x28, 0x28, 0x10, 0x02, 0x81, 0x21, 0xBD, 0xD9, 0xFB, 0xD2, 0x92, 0xAF,
+  0x5F, 0x00, 0x42, 0xC1, 0x20, 0x0A, 0xC1, 0x10, 0x10, 0x01, 0xFE, 0xFA, 0xF4, 0xC9, 0x95, 0xA1,
+  0x52, 0x6A, 0x10, 0x59, 0x29, 0x2A, 0x40, 0x40, 0x00, 0x81, 0xFF, 0x6A, 0xDB, 0xD0, 0x5A, 0xAA,
+  0x4A, 0x40, 0x42, 0x19, 0x20, 0x8A, 0xC0, 0x05, 0x24, 0x10, 0x73, 0xFB, 0xBC, 0xD5, 0x55, 0x44,
+  0x2A, 0xC8, 0x48, 0x41, 0x49, 0x22, 0x40, 0x90, 0x00, 0x00, 0x00, 0xFD, 0x42, 0x2C, 0xE6, 0xA5,
+  0x92, 0x48, 0x03, 0x25, 0x24, 0x19, 0x40, 0x00, 0x94, 0x80, 0x0A, 0x0A, 0xAD, 0xAB, 0x0D, 0x11,
+  0x4A, 0x00, 0xDA, 0x48, 0x22, 0x12, 0x40, 0x48, 0x00, 0x09, 0x55, 0xF5, 0xAA, 0xAD, 0x9C, 0x6A,
+  0x6D, 0x24, 0x02, 0x55, 0x48, 0x66, 0x81, 0x02, 0x49, 0x00, 0x16, 0x96, 0xAA, 0xB2, 0x92, 0x94,
+};
+
+
+
+// ---------------------------------------------------------------
+// MENU
+// ---------------------------------------------------------------
+const char* items[] = {"Dino Run", "Flappy Bird", "Space Shooter", "Car Racing",
+                       "Jumping Ball", "Ping Pong", "Stopwatch", "Timer", "Back to Home"};
+#define N_ITEMS 9
+#define VISIBLE 6
+uint32_t menuLast = 0;
+
+void menuFrame() {
+  uint32_t now = millis();
+  if (evTap)  { sel = (sel + 1) % N_ITEMS; menuLast = now; }
+  if (evLong) {
+    if (sel == N_ITEMS - 1) changeState(S_HOME);
+    else changeState(S_DINO + sel);
+    return;
+  }
+  if (now - menuLast > MENU_TIMEOUT) { changeState(S_HOME); return; }
+
+  if (sel < menuTop) menuTop = sel;
+  if (sel >= menuTop + VISIBLE) menuTop = sel - VISIBLE + 1;
+
+  display.setTextSize(1);
+  for (int r = 0; r < VISIBLE; r++) {
+    int idx = menuTop + r;
+    if (idx >= N_ITEMS) break;
+    int y = 2 + r * 10;
+    if (idx == sel) {
+      display.fillRect(0, y - 2, 122, 10, WHITE);
+      display.setTextColor(BLACK);
+    } else {
+      display.setTextColor(WHITE);
+    }
+    display.setCursor(5, y - 1);
+    display.print(items[idx]);
+  }
+  display.setTextColor(WHITE);
+  // scroll bar
+  display.drawRect(124, 0, 4, 64, WHITE);
+  int th = 64 * VISIBLE / N_ITEMS;
+  int ty = (64 - th) * menuTop / (N_ITEMS - VISIBLE);
+  display.fillRect(125, ty, 2, th, WHITE);
+}
+
+// ---------------------------------------------------------------
+// GAME 1 : DINO RUN   (tap = jump)
+// ---------------------------------------------------------------
+#define GROUND_Y 56
+struct Cactus { float x; uint8_t w, h; bool on; };
+Cactus cac[3];
+float dinoY, dinoV, dSpeed, dDist, dGap, dScore;
+uint32_t dFrame;
+
+void dinoInit() {
+  for (int i = 0; i < 3; i++) cac[i].on = false;
+  dinoY = 0; dinoV = 0; dSpeed = 3; dDist = 0; dGap = 90; dScore = 0; dFrame = 0;
+}
+
+void dinoFrame() {
+  dFrame++;
+  if (evPress && dinoY <= 0) dinoV = 7.2f;
+  dinoY += dinoV;
+  dinoV -= 0.75f;
+  if (dinoY < 0) { dinoY = 0; dinoV = 0; }
+
+  dScore += dSpeed / 18.0f;
+  score = (int)dScore;
+  dSpeed = 3.0f + score * 0.02f;
+  if (dSpeed > 5.0f) dSpeed = 5.0f;
+
+  dDist += dSpeed;
+  if (dDist >= dGap) {
+    for (int i = 0; i < 3; i++) {
+      if (!cac[i].on) {
+        cac[i].on = true; cac[i].x = 128;
+        cac[i].w = random(5, 11); cac[i].h = random(10, 19);
+        break;
+      }
+    }
+    dDist = 0; dGap = random(95, 170);
+  }
+
+  for (int i = 0; i < 3; i++) {
+    if (!cac[i].on) continue;
+    cac[i].x -= dSpeed;
+    if (cac[i].x + cac[i].w < 0) { cac[i].on = false; continue; }
+    if (cac[i].x < 14 + 10 - 2 && cac[i].x + cac[i].w > 14 + 2 && dinoY < cac[i].h - 2) endGame();
+  }
+
+  // draw
+  display.drawFastHLine(0, GROUND_Y, 128, WHITE);
+  for (int i = 0; i < 3; i++) {
+    if (!cac[i].on) continue;
+    int x = (int)cac[i].x, top = GROUND_Y - cac[i].h;
+    display.fillRect(x, top, cac[i].w, cac[i].h, WHITE);
+    if (cac[i].w >= 7) {
+      display.fillRect(x - 2, top + 4, 2, 4, WHITE);
+      display.fillRect(x + cac[i].w, top + 6, 2, 4, WHITE);
+    }
+  }
+  int top = (int)(GROUND_Y - 12 - dinoY);
+  display.fillRect(14, top, 10, 8, WHITE);
+  display.fillRect(12, top + 3, 2, 2, WHITE);
+  display.drawPixel(21, top + 2, BLACK);
+  bool air = dinoY > 0;
+  bool step = (dFrame / 4) % 2;
+  display.fillRect(15, top + 8, 3, (air || step) ? 4 : 2, WHITE);
+  display.fillRect(20, top + 8, 3, (air || !step) ? 4 : 2, WHITE);
+  hudScore();
+}
+
+// ---------------------------------------------------------------
+// GAME 2 : FLAPPY BIRD   (tap = flap)
+// ---------------------------------------------------------------
+#define BIRD_X   30
+#define PIPE_W   12
+#define PIPE_GAP 26
+struct Pipe { float x; int gapY; bool passed; };
+Pipe pipes[3];
+float fy, fv;
+bool fStarted;
+
+void flappyInit() {
+  fy = 28; fv = 0; fStarted = false;
+  for (int i = 0; i < 3; i++) {
+    pipes[i].x = 140 + i * 60;
+    pipes[i].gapY = random(6, 33);
+    pipes[i].passed = false;
+  }
+}
+
+void flappyFrame() {
+  if (!fStarted) {
+    if (evPress) { fStarted = true; fv = -3.2f; }
+    fy = 28 + sin(millis() / 200.0f) * 3;
+  } else {
+    if (evPress) fv = -3.2f;
+    fv += 0.28f;
+    fy += fv;
+    if (fy < 3) { fy = 3; fv = 0; }
+    if (fy + 3 >= 64) endGame();
+
+    for (int i = 0; i < 3; i++) {
+      pipes[i].x -= 2;
+      if (pipes[i].x + PIPE_W < 0) {
+        float maxX = 0;
+        for (int j = 0; j < 3; j++) if (pipes[j].x > maxX) maxX = pipes[j].x;
+        pipes[i].x = maxX + 60;
+        pipes[i].gapY = random(6, 33);
+        pipes[i].passed = false;
+      }
+      if (!pipes[i].passed && pipes[i].x + PIPE_W < BIRD_X - 3) { pipes[i].passed = true; score++; }
+      if (BIRD_X + 3 > pipes[i].x && BIRD_X - 3 < pipes[i].x + PIPE_W &&
+          (fy - 3 < pipes[i].gapY || fy + 3 > pipes[i].gapY + PIPE_GAP)) endGame();
+    }
+  }
+
+  for (int i = 0; i < 3; i++) {
+    int x = (int)pipes[i].x, g = pipes[i].gapY;
+    display.fillRect(x, 0, PIPE_W, g, WHITE);
+    display.fillRect(x - 1, g - 4, PIPE_W + 2, 4, WHITE);
+    display.fillRect(x, g + PIPE_GAP, PIPE_W, 64 - g - PIPE_GAP, WHITE);
+    display.fillRect(x - 1, g + PIPE_GAP, PIPE_W + 2, 4, WHITE);
+    display.drawFastVLine(x + 3, 1, g - 5 > 0 ? g - 5 : 0, BLACK);
+    display.drawFastVLine(x + 3, g + PIPE_GAP + 5, 64 - g - PIPE_GAP - 6, BLACK);
+  }
+  display.fillCircle(BIRD_X, (int)fy, 4, BLACK);
+  display.fillCircle(BIRD_X, (int)fy, 3, WHITE);
+  display.drawPixel(BIRD_X + 1, (int)fy - 1, BLACK);
+  hudScore();
+}
+
+// ---------------------------------------------------------------
+// GAME 3 : SPACE SHOOTER   (ship sweeps left-right, tap = fire)
+// ---------------------------------------------------------------
+struct Bullet { float x, y; bool on; };
+struct Enemy  { float x, y; bool on; };
+Bullet bl[4];
+Enemy  en[6];
+float shipX, spawnEvery;
+int shipDir;
+uint32_t lastSpawn;
+
+void shooterInit() {
+  shipX = 64; shipDir = 1; spawnEvery = 1300; lastSpawn = millis();
+  for (int i = 0; i < 4; i++) bl[i].on = false;
+  for (int i = 0; i < 6; i++) en[i].on = false;
+}
+
+void shooterFrame() {
+  uint32_t now = millis();
+  shipX += shipDir * 1.7f;
+  if (shipX < 5)   { shipX = 5;   shipDir = 1; }
+  if (shipX > 122) { shipX = 122; shipDir = -1; }
+
+  if (evPress) {
+    for (int i = 0; i < 4; i++) if (!bl[i].on) { bl[i].on = true; bl[i].x = shipX; bl[i].y = 52; break; }
+  }
+
+  if (now - lastSpawn >= (uint32_t)spawnEvery) {
+    lastSpawn = now;
+    spawnEvery -= 20; if (spawnEvery < 500) spawnEvery = 500;
+    for (int i = 0; i < 6; i++) if (!en[i].on) { en[i].on = true; en[i].x = random(6, 123); en[i].y = -6; break; }
+  }
+
+  float eSpeed = 0.55f + score * 0.015f;
+  if (eSpeed > 1.4f) eSpeed = 1.4f;
+
+  for (int i = 0; i < 4; i++) if (bl[i].on) { bl[i].y -= 4; if (bl[i].y < -4) bl[i].on = false; }
+  for (int i = 0; i < 6; i++) if (en[i].on) { en[i].y += eSpeed; if (en[i].y + 6 >= 55) endGame(); }
+
+  for (int b = 0; b < 4; b++) {
+    if (!bl[b].on) continue;
+    for (int e = 0; e < 6; e++) {
+      if (!en[e].on) continue;
+      if (bl[b].x + 1 >= en[e].x - 4 && bl[b].x - 1 <= en[e].x + 4 &&
+          bl[b].y <= en[e].y + 6 && bl[b].y + 4 >= en[e].y) {
+        bl[b].on = false; en[e].on = false; score++;
+        break;
+      }
+    }
+  }
+
+  // draw
+  int sx = (int)shipX;
+  display.fillTriangle(sx - 4, 62, sx + 4, 62, sx, 55, WHITE);
+  for (int i = 0; i < 4; i++) if (bl[i].on) display.fillRect((int)bl[i].x - 1, (int)bl[i].y, 2, 4, WHITE);
+  for (int i = 0; i < 6; i++) {
+    if (!en[i].on) continue;
+    int x = (int)en[i].x, y = (int)en[i].y;
+    display.fillRect(x - 4, y, 9, 4, WHITE);
+    display.fillRect(x - 3, y + 4, 2, 2, WHITE);
+    display.fillRect(x + 2, y + 4, 2, 2, WHITE);
+    display.drawPixel(x - 2, y + 1, BLACK);
+    display.drawPixel(x + 2, y + 1, BLACK);
+  }
+  hudScore();
+}
+
+// ---------------------------------------------------------------
+// GAME 4 : CAR RACING   (hold = move right, release = move left)
+// ---------------------------------------------------------------
+#define ROAD_L 34
+#define ROAD_R 94
+#define CAR_W  10
+#define CAR_H  16
+#define PCAR_Y 46
+struct ECar { float y; uint8_t lane; bool on; };
+ECar ec[4];
+float carX, cSpeed, cDist, cGap, roadOff;
+
+void carInit() {
+  carX = 59; cSpeed = 3; cDist = 0; cGap = 50; roadOff = 0;
+  for (int i = 0; i < 4; i++) ec[i].on = false;
+}
+
+void drawCar(int x, int y, bool player) {
+  if (player) {
+    display.fillRect(x, y, CAR_W, CAR_H, WHITE);
+    display.fillRect(x + 2, y + 3, 6, 4, BLACK);
+    display.fillRect(x + 2, y + 11, 6, 2, BLACK);
+  } else {
+    display.drawRect(x, y, CAR_W, CAR_H, WHITE);
+    display.fillRect(x + 2, y + 8, 6, 4, WHITE);
+  }
+}
+
+void carFrame() {
+  carX += tDown ? 2.4f : -2.4f;
+  carX = clampf(carX, ROAD_L + 2, ROAD_R - 2 - CAR_W);
+
+  cSpeed = 3.0f + score * 0.05f;
+  if (cSpeed > 5.5f) cSpeed = 5.5f;
+  roadOff += cSpeed;
+
+  cDist += cSpeed;
+  if (cDist >= cGap) {
+    for (int i = 0; i < 4; i++) {
+      if (!ec[i].on) { ec[i].on = true; ec[i].y = -CAR_H; ec[i].lane = random(0, 3); break; }
+    }
+    cDist = 0; cGap = random(55, 95);
+  }
+
+  for (int i = 0; i < 4; i++) {
+    if (!ec[i].on) continue;
+    ec[i].y += cSpeed;
+    if (ec[i].y > 64) { ec[i].on = false; score++; continue; }
+    float ex = ROAD_L + 5 + ec[i].lane * 20;
+    if (ex < carX + CAR_W - 1 && ex + CAR_W > carX + 1 &&
+        ec[i].y + CAR_H - 1 > PCAR_Y + 1 && ec[i].y + 1 < PCAR_Y + CAR_H) endGame();
+  }
+
+  // draw road
+  display.drawFastVLine(ROAD_L, 0, 64, WHITE);
+  display.drawFastVLine(ROAD_L - 2, 0, 64, WHITE);
+  display.drawFastVLine(ROAD_R, 0, 64, WHITE);
+  display.drawFastVLine(ROAD_R + 2, 0, 64, WHITE);
+  int off = (int)roadOff % 16;
+  for (int y = -16 + off; y < 64; y += 16) {
+    display.drawFastVLine(54, y, 8, WHITE);
+    display.drawFastVLine(74, y, 8, WHITE);
+  }
+  for (int i = 0; i < 4; i++) if (ec[i].on) drawCar(ROAD_L + 5 + ec[i].lane * 20, (int)ec[i].y, false);
+  drawCar((int)carX, PCAR_Y, true);
+
+  // score on the left side
+  display.setTextSize(1);
+  display.setCursor(0, 2);
+  display.print("SCORE");
+  display.setTextSize(score < 100 ? 2 : 1);
+  display.setCursor(0, 14);
+  display.print(score);
+}
+
+// ---------------------------------------------------------------
+// GAME 5 : JUMPING BALL   (ball bounces by itself, tap = change direction)
+// ---------------------------------------------------------------
+#define PLAT_W 22
+struct Plat { float x, y; };
+Plat pl[6];
+float jx, jy, jvx, jvy, scrollAcc;
+
+void ballInit() {
+  pl[0].x = 40; pl[0].y = 58;
+  for (int i = 1; i < 6; i++) {
+    pl[i].y = pl[i - 1].y - random(16, 27);
+    pl[i].x = clampf(pl[i - 1].x + random(-40, 41), 0, 128 - PLAT_W);
+  }
+  jx = 51; jy = 52; jvx = 1.6f; jvy = -4.2f; scrollAcc = 0;
+}
+
+void ballFrame() {
+  if (evPress) jvx = -jvx;
+
+  float prevBottom = jy + 3;
+  jvy += 0.25f;
+  jy += jvy;
+  jx += jvx;
+  if (jx < 0)    jx += 128;
+  if (jx >= 128) jx -= 128;
+
+  if (jvy > 0) {
+    float bottom = jy + 3;
+    for (int i = 0; i < 6; i++) {
+      if (prevBottom <= pl[i].y + 2 && bottom >= pl[i].y &&
+          jx + 3 > pl[i].x && jx - 3 < pl[i].x + PLAT_W) {
+        jvy = -4.2f; jy = pl[i].y - 3;
+        break;
+      }
+    }
+  }
+
+  // scroll the world down when the ball goes high
+  if (jy < 22) {
+    float d = 22 - jy;
+    jy = 22;
+    for (int i = 0; i < 6; i++) pl[i].y += d;
+    scrollAcc += d;
+    score = (int)(scrollAcc / 6);
+  }
+
+  // recycle platforms that left the bottom
+  for (int i = 0; i < 6; i++) {
+    if (pl[i].y > 66) {
+      int t = 0;
+      for (int j = 0; j < 6; j++) if (pl[j].y < pl[t].y) t = j;
+      pl[i].y = pl[t].y - random(16, 27);
+      pl[i].x = clampf(pl[t].x + random(-40, 41), 0, 128 - PLAT_W);
+    }
+  }
+
+  if (jy > 68) endGame();
+
+  for (int i = 0; i < 6; i++) display.fillRect((int)pl[i].x, (int)pl[i].y, PLAT_W, 3, WHITE);
+  display.fillCircle((int)jx, (int)jy, 3, WHITE);
+  if (jx < 4)   display.fillCircle((int)jx + 128, (int)jy, 3, WHITE);
+  if (jx > 124) display.fillCircle((int)jx - 128, (int)jy, 3, WHITE);
+  hudScore();
+}
+
+// ---------------------------------------------------------------
+// GAME 6 : PING PONG   (hold = paddle up, release = paddle down)
+// ---------------------------------------------------------------
+#define PAD_H 16
+#define PAD_W 3
+#define PX    3
+#define AX    122
+float pY, aY, pbx, pby, pvx, pvy;
+uint32_t serveAt;
+
+void pongServe(float spd) {
+  pbx = 64; pby = random(14, 48);
+  pvx = spd;
+  pvy = (random(0, 2) ? 1 : -1) * (1.0f + random(0, 10) / 10.0f);
+  serveAt = millis() + 700;
+}
+
+void pongInit() {
+  pY = 24; aY = 24;
+  pongServe(2.6f);
+}
+
+void pongFrame() {
+  pY += tDown ? -2.6f : 2.6f;
+  pY = clampf(pY, 0, 64 - PAD_H);
+
+  // simple AI (speed limited, so it can miss)
+  float target = (pvx > 0) ? (pby - PAD_H / 2) : 24;
+  target = clampf(target, 0, 64 - PAD_H);
+  float d = target - aY;
+  if (d > 1.7f) aY += 1.7f; else if (d < -1.7f) aY -= 1.7f; else aY = target;
+
+  if (millis() >= serveAt) {
+    pbx += pvx;
+    pby += pvy;
+    if (pby <= 0)  { pby = 0;  pvy = -pvy; }
+    if (pby >= 61) { pby = 61; pvy = -pvy; }
+
+    // player paddle
+    if (pvx < 0 && pbx <= PX + PAD_W && pbx + 3 >= PX && pby + 3 >= pY && pby <= pY + PAD_H) {
+      pbx = PX + PAD_W + 1;
+      pvx = -pvx * 1.05f; if (pvx > 5.0f) pvx = 5.0f;
+      pvy = (((pby + 1.5f) - (pY + PAD_H / 2)) / (PAD_H / 2)) * 3.0f;
+      score++;
+    }
+    // AI paddle
+    if (pvx > 0 && pbx + 3 >= AX && pbx <= AX + PAD_W && pby + 3 >= aY && pby <= aY + PAD_H) {
+      pbx = AX - 4;
+      pvx = -pvx;
+      pvy = (((pby + 1.5f) - (aY + PAD_H / 2)) / (PAD_H / 2)) * 3.0f;
+    }
+    // AI missed -> bonus points, new serve
+    if (pbx >= 128) {
+      score += 3;
+      float s = fabsf(pvx) * 0.8f; if (s < 2.6f) s = 2.6f;
+      pongServe(s);
+    }
+    // player missed -> out
+    if (pbx + 3 < 0) endGame();
+  }
+
+  for (int y = 0; y < 64; y += 6) display.drawFastVLine(64, y, 3, WHITE);
+  display.fillRect(PX, (int)pY, PAD_W, PAD_H, WHITE);
+  display.fillRect(AX, (int)aY, PAD_W, PAD_H, WHITE);
+  display.fillRect((int)pbx, (int)pby, 3, 3, WHITE);
+
+  char b[8];
+  snprintf(b, sizeof b, "%d", score);
+  int w = strlen(b) * 6;
+  display.fillRect(64 - w / 2 - 2, 0, w + 4, 9, BLACK);
+  display.setTextSize(1);
+  display.setCursor(64 - w / 2, 0);
+  display.print(b);
+}
+
+// ---------------------------------------------------------------
+// STOPWATCH
+// ---------------------------------------------------------------
+bool swRun;
+uint32_t swStart, swAcc;
+
+void stopwatchInit() { swRun = false; swStart = 0; swAcc = 0; }
+
+void stopwatchFrame() {
+  uint32_t now = millis();
+  if (evVLong) { changeState(S_MENU); return; }
+  if (evTap) {
+    if (swRun) { swAcc += now - swStart; swRun = false; }
+    else       { swStart = now; swRun = true; }
+  }
+  if (evLong) { swRun = false; swAcc = 0; }
+
+  uint32_t ms = swAcc + (swRun ? (now - swStart) : 0);
+  unsigned m  = (unsigned)((ms / 60000UL) % 100);
+  unsigned s  = (unsigned)((ms / 1000UL) % 60);
+  unsigned cs = (unsigned)((ms / 10UL) % 100);
+  char buf[16];
+  snprintf(buf, sizeof buf, "%02u:%02u.%02u", m, s, cs);
+
+  display.setTextSize(1);
+  display.setCursor(0, 0);  display.print("STOPWATCH");
+  display.setCursor(86, 0); display.print(swRun ? "RUNNING" : "STOPPED");
+  printCentered(buf, 20, 2);
+  display.setTextSize(1);
+  display.setCursor(0, 44); display.print("Tap: start/stop");
+  display.setCursor(0, 54); display.print("Hold: reset  2s: menu");
+}
+
+// ---------------------------------------------------------------
+// TIMER
+// ---------------------------------------------------------------
+enum { T_SET, T_RUN, T_PAUSE, T_DONE };
+const int presets[] = {1, 2, 3, 5, 10, 15, 20, 30, 45, 60};
+#define N_PRE 10
+int tState, pIdx;
+uint32_t tEnd, tLeft;
+
+void timerInit() { tState = T_SET; pIdx = 3; tEnd = 0; tLeft = 0; }
+
+void timerFrame() {
+  uint32_t now = millis();
+  if (evVLong) { changeState(S_MENU); return; }
+
+  uint32_t shown = 0;
+  switch (tState) {
+    case T_SET:
+      shown = presets[pIdx] * 60000UL;
+      if (evTap) pIdx = (pIdx + 1) % N_PRE;
+      if (evLong) { tLeft = presets[pIdx] * 60000UL; tEnd = now + tLeft; tState = T_RUN; }
+      break;
+    case T_RUN:
+      if (now >= tEnd) { tState = T_DONE; break; }
+      shown = tEnd - now;
+      if (evTap)  { tLeft = tEnd - now; tState = T_PAUSE; }
+      if (evLong) { tState = T_SET; }
+      break;
+    case T_PAUSE:
+      shown = tLeft;
+      if (evTap)  { tEnd = now + tLeft; tState = T_RUN; }
+      if (evLong) { tState = T_SET; }
+      break;
+    case T_DONE:
+      if (evTap || evLong) tState = T_SET;
+      break;
+  }
+
+  unsigned secs = (unsigned)((shown + 999) / 1000);
+  char buf[12];
+  snprintf(buf, sizeof buf, "%02u:%02u", secs / 60, secs % 60);
+
+  if (tState == T_DONE) {
+    bool inv = (now / 400) % 2;
+    if (inv) display.fillRect(0, 0, 128, 64, WHITE);
+    display.setTextColor(inv ? BLACK : WHITE);
+    printCentered("TIME UP!", 14, 2);
+    printCentered("Tap: back", 46, 1);
+    display.setTextColor(WHITE);
+    return;
+  }
+
+  display.setTextSize(1);
+  display.setCursor(0, 0);  display.print("TIMER");
+  const char* st = (tState == T_SET) ? "SET TIME" : (tState == T_RUN ? "RUNNING" : "PAUSED");
+  display.setCursor(128 - strlen(st) * 6, 0); display.print(st);
+  printCentered(buf, 16, 3);
+  display.setTextSize(1);
+  if (tState == T_SET) {
+    display.setCursor(0, 44); display.print("Tap: change time");
+    display.setCursor(0, 54); display.print("Hold: start  2s: menu");
+  } else {
+    display.setCursor(0, 44); display.print(tState == T_RUN ? "Tap: pause" : "Tap: resume");
+    display.setCursor(0, 54); display.print("Hold: cancel 2s: menu");
+  }
+}
+
+// ---------------------------------------------------------------
+// State machine
+// ---------------------------------------------------------------
+void changeState(int s) {
+  state = s;
+  swallow = tDown;
+  clearEvents();
+  over = false;
+  score = 0;
+  if (s >= S_DINO && s <= S_PONG) readyUntil = millis() + 1500;
+
+  switch (s) {
+    case S_MENU:      menuLast = millis(); break;
+    case S_DINO:      dinoInit();      break;
+    case S_FLAPPY:    flappyInit();    break;
+    case S_SHOOTER:   shooterInit();   break;
+    case S_CAR:       carInit();       break;
+    case S_BALL:      ballInit();      break;
+    case S_PONG:      pongInit();      break;
+    case S_STOPWATCH: stopwatchInit(); break;
+    case S_TIMER:     timerInit();     break;
+  }
+}
+
+void gameFrame() {
+  uint32_t now = millis();
+  int g = state - S_DINO;
+
+  if (now < readyUntil) { drawReady(g); return; }
+  if (over) {
+    drawGameOver(g);
+    if (now - overAt > 2500) changeState(S_MENU);   // back to menu
+    return;
+  }
+  bool holdControlled = (state == S_CAR || state == S_PONG);
+  if (evVLong && !holdControlled) { changeState(S_MENU); return; }
+
+  switch (state) {
+    case S_DINO:    dinoFrame();    break;
+    case S_FLAPPY:  flappyFrame();  break;
+    case S_SHOOTER: shooterFrame(); break;
+    case S_CAR:     carFrame();     break;
+    case S_BALL:    ballFrame();    break;
+    case S_PONG:    pongFrame();    break;
+  }
+}
+
+
+uint32_t gameLastFrame = 0;
+
+uint32_t lastTapEnd = 0;
+int tapCount = 0;
+void homeTouch() {
+  if (evLong) { tapCount = 0; ov.on = false; sel = menuTop = 0; changeState(S_MENU); return; }
+  if (evTap) { tapCount++; lastTapEnd = millis(); }
+  if (!tDown && tapCount && millis()-lastTapEnd >= TAP_GAP_MS) {
     int n = tapCount; tapCount = 0;
-    if (n >= 3) { if (cfg.angry) runAction(A_ANGRY); }
-    else nextAction();
+    if (n >= 3 && cfg.angry) runAction(A_ANGRY); else nextAction();
   }
 }
 
@@ -680,7 +1460,7 @@ void autoEvents(uint32_t now) {
   if (hasName && cfg.nameMode == 1 && now - lastName > 300000UL) {
     lastName = now; startOverlay(-1, -1, SC_NAME, "", 4000); return;
   }
-  if (nTotalMsgs() > 0 && now - lastMsg >= (uint32_t)cfg.every * 1000UL) runAction(A_MSG);
+  if (cfg.home != 2 && nTotalMsgs() > 0 && now - lastMsg >= (uint32_t)cfg.every * 1000UL) runAction(A_MSG);
 }
 
 // ======================= WIFI + SETUP PORTAL =======================
@@ -757,6 +1537,10 @@ void setup() {
   makeCode();
 
   prefs.begin("eyebuddy", false);
+  cfg.home = prefs.getUChar("home", 1);
+  setStr(cfg.msg, sizeof cfg.msg, prefs.getString("homeMsg", "").c_str());
+  imgLoaded = prefs.getBytesLength("photo") == 1024 && prefs.getBytes("photo", imgBuf, 1024) == 1024;
+  cfg.hasImg = imgLoaded;
   wifiSsid = prefs.getString("ssid", "");
   wifiPass = prefs.getString("pass", "");
   serverUrl = prefs.getString("srv", DEFAULT_SERVER);
@@ -780,15 +1564,27 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   if (pending) applyNet();
-  pollTouch();
-  if (ov.on && (int32_t)(now - ov.until) >= 0) endOverlay();
-  autoEvents(now);
+  updateTouch();
+  if (state == S_HOME && ov.on && (int32_t)(now - ov.until) >= 0) endOverlay();
+
   if (WiFi.status() != WL_CONNECTED && now - lastReconn > 20000UL) {
     lastReconn = now;
     WiFi.disconnect();
     WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
   }
-  renderFrame();
-  display.display();
-  delay(4);
+  if (now - gameLastFrame < FRAME_MS) { delay(1); return; }
+  gameLastFrame = now;
+  if (state == S_HOME) {
+    homeTouch();
+    if (state == S_HOME) { autoEvents(now); renderFrame(); }
+  } else {
+    display.clearDisplay(); display.setTextColor(WH);
+    switch(state) {
+      case S_MENU: menuFrame(); break;
+      case S_STOPWATCH: stopwatchFrame(); break;
+      case S_TIMER: timerFrame(); break;
+      default: gameFrame(); break;
+    }
+  }
+  display.display(); clearEvents();
 }

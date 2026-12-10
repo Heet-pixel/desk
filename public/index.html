@@ -627,6 +627,7 @@
       const D = {
         eye: 0,
         anim: 0,
+        home: "photo",
         speed: 5,
         showName: false,
         name: "",
@@ -659,7 +660,7 @@
       const W = "#4ff",
         K = "#000";
       const persist = () => {
-        if (window.queueSave) queueSave();
+        if (typeof queueSave === "function") queueSave();
         try {
           localStorage.setItem("eyebuddy", JSON.stringify(S));
         } catch (e) {}
@@ -914,10 +915,10 @@
       $("#rx").innerHTML =
         row("cute", "Giggle when tapped", "o", "eyes") +
         row("angry", "Angry when poked", "o", "eyes") +
-        row("sad", "Sad when held", "o", "eyes") +
-        row("shake", "Dizzy when shaken", "o", "eyes");
+        `<p class="fine">Hold touch for 0.6 seconds to open games, timer and stopwatch.</p>` +
+        `<p class="fine">Tap to cycle configured actions.</p>`;
       $("#scr").innerHTML =
-        row("time", "Time", "w", "time") +
+        `<div class="sub"><label>Buddy home screen</label><select data-k="home"><option value="photo">Full-screen photo</option><option value="eyes">Animated eyes</option><option value="message">Message</option></select></div>` + row("time", "Time", "w", "time") +
         row("h24", "24-hour clock", "", "time") +
         row("date", "Date", "w", "time") +
         row("weather", "Temperature and weather", "w", "weather") +
@@ -1024,7 +1025,7 @@
         msgs: S.msgs || ["Hello, how are you?"],
         taps: S.taps || ["happy", "sad"],
         dev: S.dev || "",
-        fit: S.fit || "fit",
+        fit: S.fit || "fill",
         dither: S.dither !== false,
         invert: !!S.invert,
         img: S.img || "",
@@ -1169,7 +1170,9 @@
         const im = new Image();
         im.onload = () => {
           srcImg = im;
+          S.home = "photo";
           buildImg();
+          URL.revokeObjectURL(im.src);
           ov = { img: 1, until: T + 4 };
           mode = "eyes";
           sync();
