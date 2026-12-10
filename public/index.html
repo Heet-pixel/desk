@@ -1459,6 +1459,53 @@
       }, 10000);
       sync();
       pull();
-    </script>
+          // Local Bluetooth provisioning; credentials never sent to the web backend.
+      const bleUUID = 'e6b10001-7a21-4d55-9b30-123456789abc';
+      let buddyDevice, buddyRx, buddyTx;
+      const waitBle = ms => new Promise(r=>setTimeout(r,ms));
+      async function buddyCommand(obj, pause=250) {
+        const bytes=new TextEncoder().encode(JSON.stringify(obj)+'\n');
+        for(let i=0;i<bytes.length;i+=20) await buddyRx.writeValueWithResponse(bytes.slice(i,i+20));
+        await waitBle(pause);
+        return JSON.parse(new TextDecoder().decode(await buddyTx.readValue()));
+      }
+      const blePanel=document.createElement('div');
+      blePanel.style.cssText='display:grid;gap:8px;margin:12px 0';
+      blePanel.innerHTML='<button class="big" id="bleStart">Set up with Bluetooth</button><select id="bleNetworks" hidden></select><input id="bleSSID" placeholder="WiFi name (2.4 GHz)" hidden><input id="blePass" type="password" placeholder="WiFi password" autocomplete="off" hidden><button class="big" id="bleConnect" hidden>Connect Buddy</button><p id="bleStatus" class="fine" role="status"></p>';
+      document.querySelector('#s1').before(blePanel);
+      const bsText=t=>document.querySelector('#bleStatus').textContent=t;
+      const bssid=document.querySelector('#bleSSID'), bp=document.querySelector('#blePass'), bn=document.querySelector('#bleNetworks'), bc=document.querySelector('#bleConnect');
+      bn.onchange=()=>{bssid.value=bn.value;};
+      document.querySelector('#bleStart').onclick=async()=>{
+        try {
+          if(!navigator.bluetooth) throw Error('Bluetooth unavailable. Use Android Chrome or the Buddy WiFi portal.');
+          buddyDevice=await navigator.bluetooth.requestDevice({filters:[{services:[bleUUID]}]});
+          const g=await buddyDevice.gatt.connect(), svc=await g.getPrimaryService(bleUUID);
+          buddyRx=await svc.getCharacteristic('e6b10002-7a21-4d55-9b30-123456789abc');
+          buddyTx=await svc.getCharacteristic('e6b10003-7a21-4d55-9b30-123456789abc');
+          bssid.hidden=bp.hidden=bc.hidden=false;
+          bsText('Scanning WiFi networks...');
+          let r=await buddyCommand({op:'scan'},6500);
+          bn.replaceChildren(new Option('Choose WiFi or type below',''));
+          if(r.status==='scan') for(let i=0;i<r.count;i++){let n=await buddyCommand({op:'network',i});if(n.ssid)bn.add(new Option(n.ssid,n.ssid));}
+          bn.hidden=false; bsText('Select a network or enter its name manually.');
+        } catch(e){bsText(e.message||String(e));}
+      };
+      bc.onclick=async()=>{
+        bc.disabled=true;
+        try {
+          if(!bssid.value)throw Error('Enter WiFi name.');
+          let r=await buddyCommand({op:'connect',ssid:bssid.value,pass:bp.value,server:location.origin}); bp.value='';
+          if(r.status!=='connecting')throw Error('Device rejected settings: '+r.status);
+          bsText('Connecting to WiFi...');
+          for(let i=0;i<30;i++){
+            await waitBle(1000); r=await buddyCommand({op:'status'});
+            if(r.status==='connected'){bsText('WiFi connected. Pairing '+r.code+'; wait for cloud status.');pairWith(r.code);buddyDevice.gatt.disconnect();return;}
+            if(r.status==='ready')throw Error('WiFi connection failed. Check password and retry.');
+          }
+          throw Error('Connection timed out. Retry.');
+        }catch(e){bsText(e.message||String(e));}finally{bc.disabled=false;}
+      };
+</script>
   </body>
 </html>

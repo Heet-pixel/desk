@@ -13,6 +13,11 @@
  * Touch:  tap = next action from your list | 3+ quick taps = angry | hold = games menu
  */
 #include <Wire.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -664,7 +669,7 @@ void nextAction() {
 }
 
 /* GAME ENGINE */
-enum { S_HOME, S_MENU, S_DINO, S_FLAPPY, S_SHOOTER, S_CAR, S_BALL, S_PONG, S_STOPWATCH, S_TIMER };
+enum { S_HOME, S_MENU, S_DINO, S_FLAPPY, S_SHOOTER, S_CAR, S_BALL, S_PONG, S_STOPWATCH, S_TIMER, S_SETTINGS };
 int state = S_HOME;
 
 // ---------------------------------------------------------------
@@ -838,8 +843,8 @@ extern const uint8_t photoBitmap[] PROGMEM = {
 // MENU
 // ---------------------------------------------------------------
 const char* items[] = {"Dino Run", "Flappy Bird", "Space Shooter", "Car Racing",
-                       "Jumping Ball", "Ping Pong", "Stopwatch", "Timer", "Back to Home"};
-#define N_ITEMS 9
+                       "Jumping Ball", "Ping Pong", "Stopwatch", "Timer", "Back to Home", "Settings"};
+#define N_ITEMS 10
 #define VISIBLE 6
 uint32_t menuLast = 0;
 
@@ -847,7 +852,8 @@ void menuFrame() {
   uint32_t now = millis();
   if (evTap)  { sel = (sel + 1) % N_ITEMS; menuLast = now; }
   if (evLong) {
-    if (sel == N_ITEMS - 1) changeState(S_HOME);
+    if (sel == 8) changeState(S_HOME);
+    else if (sel == 9) changeState(S_SETTINGS);
     else changeState(S_DINO + sel);
     return;
   }
@@ -1392,6 +1398,7 @@ void timerFrame() {
 // ---------------------------------------------------------------
 // State machine
 // ---------------------------------------------------------------
+int settingsSel = 0;
 void changeState(int s) {
   state = s;
   swallow = tDown;
@@ -1401,6 +1408,7 @@ void changeState(int s) {
   if (s >= S_DINO && s <= S_PONG) readyUntil = millis() + 1500;
 
   switch (s) {
+    case S_SETTINGS: settingsSel = 0; break;
     case S_MENU:      menuLast = millis(); break;
     case S_DINO:      dinoInit();      break;
     case S_FLAPPY:    flappyInit();    break;
@@ -1513,6 +1521,7 @@ void runPortal() {
     u.trim(); s.trim();
     while (u.endsWith("/")) u.remove(u.length() - 1);
     if (!s.length()) { web.send(400, "text/plain", "WiFi name is required"); return; }
+    prefs.putUChar("modeV2", 2);
     prefs.putString("ssid", s);
     prefs.putString("pass", p);
     if (u.length()) prefs.putString("srv", u);
@@ -1520,11 +1529,107 @@ void runPortal() {
     saved = true;
   });
   web.begin();
-  while (!saved) { web.handleClient(); delay(5); }
+  uint32_t holdAt=0;
+  while (!saved) { web.handleClient(); if(digitalRead(TOUCH_PIN)==HIGH){ if(!holdAt)holdAt=millis(); if(millis()-holdAt>3000){prefs.putUChar("modeV2",1); ESP.restart();} }else holdAt=0; delay(5); }
   delay(800);
   showMsg2("Saved!", "Restarting...");
   delay(1200);
   ESP.restart();
+}
+
+
+// Provisioning protocol: UTF-8 JSON lines, writes <=20 bytes, response via GATT read.
+#define BUDDY_SERVICE "e6b10001-7a21-4d55-9b30-123456789abc"
+#define BUDDY_RX "e6b10002-7a21-4d55-9b30-123456789abc"
+#define BUDDY_TX "e6b10003-7a21-4d55-9b30-123456789abc"
+bool onlineMode = false;
+BLECharacteristic* replyChar;
+QueueHandle_t commands;
+struct BleCommand { char data[768]; };
+class BuddyRx : public BLECharacteristicCallbacks {
+  String line;
+  void onWrite(BLECharacteristic* c) override {
+    auto v = c->getValue();
+    for (size_t i=0;i<v.length();i++) {
+      char ch=v[i];
+      if(ch=='\n') { BleCommand m{}; line.toCharArray(m.data,sizeof(m.data)); xQueueSend(commands,&m,0); line=""; }
+      else if(line.length()<767) line+=ch;
+      else line="";
+    }
+  }
+};
+class BuddyServer : public BLEServerCallbacks {
+  void onDisconnect(BLEServer* s) override { BLEDevice::startAdvertising(); }
+};
+void bleReply(JsonDocument& d) { String out; serializeJson(d,out); replyChar->setValue(out.c_str()); }
+uint8_t chooseMode() {
+  WiFi.mode(WIFI_OFF);
+  int pick=0; bool down=false; uint32_t at=0;
+  while(true) {
+    bool t=digitalRead(TOUCH_PIN)==HIGH;
+    if(t&&!down) at=millis();
+    if(!t&&down) { if(millis()-at>=LONG_MS) { if(pick==0) return 4; prefs.putUChar("modeV2",1); return 1; } pick=1-pick; }
+    down=t;
+    display.clearDisplay(); display.setTextColor(WH); centerText("WELCOME TO BUDDY",2,1);
+    for(int i=0;i<2;i++){ if(i==pick) display.fillRect(0,16+i*15,128,14,WH); display.setTextColor(i==pick?BK:WH); centerText(i?"Offline":"Online",19+i*15,1); }
+    display.setTextColor(WH); centerText("Tap next / Hold OK",54,1); display.display(); delay(30);
+  }
+}
+void runBLE() {
+  WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(false); WiFi.disconnect();
+  commands=xQueueCreate(3,sizeof(BleCommand));
+  String name=String("Buddy-")+CODE;
+  BLEDevice::init(name.c_str());
+  BLEServer* bs=BLEDevice::createServer(); bs->setCallbacks(new BuddyServer());
+  BLEService* svc=bs->createService(BUDDY_SERVICE);
+  BLECharacteristic* rx=svc->createCharacteristic(BUDDY_RX,BLECharacteristic::PROPERTY_WRITE);
+  rx->setCallbacks(new BuddyRx());
+  replyChar=svc->createCharacteristic(BUDDY_TX,BLECharacteristic::PROPERTY_READ);
+  replyChar->setValue("{}"); svc->start();
+  BLEAdvertising* ad=BLEDevice::getAdvertising(); ad->addServiceUUID(BUDDY_SERVICE); ad->setScanResponse(true); ad->start();
+  showMsg2("Bluetooth setup",name.c_str());
+  int count=0; bool connecting=false, done=false; uint32_t started=0, doneAt=0, touchAt=0; bool held=false;
+  String ssid,pass,url;
+  while(true) {
+    BleCommand m;
+    if(xQueueReceive(commands,&m,0)==pdTRUE) {
+      JsonDocument in,out;
+      if(deserializeJson(in,m.data)) { out["status"]="bad_json"; }
+      else {
+        String op=in["op"]|"";
+        if(op=="scan"&&!connecting&&!done) { count=WiFi.scanNetworks(); out["status"]="scan"; out["count"]=max(0,min(count,30)); }
+        else if(op=="network") { int i=in["i"]|-1; out["status"]="network"; if(i>=0&&i<count&&i<30) out["ssid"]=WiFi.SSID(i); }
+        else if(op=="connect"&&!connecting&&!done) {
+          ssid=in["ssid"]|""; pass=in["pass"]|""; url=in["server"]|DEFAULT_SERVER;
+          if(!ssid.length()||ssid.length()>32||pass.length()>64||!url.startsWith("https://")) out["status"]="invalid";
+          else { WiFi.scanDelete(); count=0; WiFi.begin(ssid.c_str(),pass.c_str()); started=millis(); connecting=true; out["status"]="connecting"; showMsg2("Connecting WiFi",ssid.c_str()); }
+        } else if(op=="status") { out["status"]=done?"connected":connecting?"connecting":"ready"; out["code"]=CODE; }
+        else out["status"]="busy";
+      }
+      bleReply(out);
+    }
+    if(connecting&&WiFi.status()==WL_CONNECTED) {
+      connecting=false; done=true; doneAt=millis(); prefs.putString("ssid",ssid); prefs.putString("pass",pass); prefs.putString("srv",url); prefs.putUChar("modeV2",2);
+      showMsg2("WiFi connected",CODE);
+    } else if(connecting&&millis()-started>25000) { connecting=false; WiFi.disconnect(); showMsg2("WiFi failed","Retry on phone"); }
+    if(done&&millis()-doneAt>12000) ESP.restart();
+    bool t=digitalRead(TOUCH_PIN)==HIGH; if(t&&!held) touchAt=millis(); held=t;
+    if(t&&millis()-touchAt>3000&&!done) { prefs.putUChar("modeV2",1); ESP.restart(); }
+    delay(15);
+  }
+}
+void settingsFrame() {
+  const char* opts[]={"Bluetooth setup","Offline mode","WiFi portal","Reset network","Back"};
+  if(evTap) settingsSel=(settingsSel+1)%5;
+  if(evLong) {
+    if(settingsSel==4) { changeState(S_MENU); return; }
+    if(settingsSel==3) { prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("srv"); prefs.putUChar("modeV2",0); }
+    else prefs.putUChar("modeV2",settingsSel==0?4:settingsSel==1?1:3);
+    ESP.restart();
+  }
+  display.setTextSize(1); centerText("SETTINGS",0,1);
+  for(int i=0;i<5;i++){ int y=12+i*10; if(i==settingsSel) display.fillRect(0,y,128,10,WH); display.setTextColor(i==settingsSel?BK:WH); display.setCursor(3,y+1); display.print(opts[i]); }
+  display.setTextColor(WH);
 }
 
 // ======================= SETUP / LOOP =======================
@@ -1545,20 +1650,20 @@ void setup() {
   wifiPass = prefs.getString("pass", "");
   serverUrl = prefs.getString("srv", DEFAULT_SERVER);
 
-  bool portal = !wifiSsid.length();
-  if (digitalRead(TOUCH_PIN) == HIGH) {
-    showMsg2("Keep holding for", "WiFi setup...");
-    delay(1500);
-    if (digitalRead(TOUCH_PIN) == HIGH) portal = true;
-  }
-  if (portal) runPortal();          // never returns: restarts after saving
-
-  startWifi();
-  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  uint8_t mode = prefs.getUChar("modeV2", 0);
+  if (mode == 0) mode = chooseMode();
+  if (mode == 3) runPortal();
+  if (mode == 4) runBLE();
+  if (mode == 2 && !wifiSsid.length()) runBLE();
+  onlineMode = mode == 2;
   randomSeed(analogRead(0));
+  if (onlineMode) {
+    startWifi();
+    configTime(0, 0, "pool.ntp.org", "time.google.com");
+    ov.on = true; ov.screen = SC_CODE; ov.until = millis() + 10000;
+    xTaskCreate(netTask, "net", 12288, nullptr, 1, nullptr);
+  } else { WiFi.mode(WIFI_OFF); }
 
-  ov.on = true; ov.screen = SC_CODE; ov.until = millis() + 10000;   // show the pairing code first
-  xTaskCreate(netTask, "net", 12288, nullptr, 1, nullptr);
 }
 
 void loop() {
@@ -1567,7 +1672,7 @@ void loop() {
   updateTouch();
   if (state == S_HOME && ov.on && (int32_t)(now - ov.until) >= 0) endOverlay();
 
-  if (WiFi.status() != WL_CONNECTED && now - lastReconn > 20000UL) {
+  if (onlineMode && WiFi.status() != WL_CONNECTED && now - lastReconn > 20000UL) {
     lastReconn = now;
     WiFi.disconnect();
     WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
@@ -1581,6 +1686,7 @@ void loop() {
     display.clearDisplay(); display.setTextColor(WH);
     switch(state) {
       case S_MENU: menuFrame(); break;
+      case S_SETTINGS: settingsFrame(); break;
       case S_STOPWATCH: stopwatchFrame(); break;
       case S_TIMER: timerFrame(); break;
       default: gameFrame(); break;
